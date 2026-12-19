@@ -1,0 +1,10 @@
+build/
+*.obj
+*.dll
+*.lib
+*.exp
+*.map
+*.pdb
+*.log
+*.zip
+*.rar

@@ -1,0 +1,217 @@
+﻿#include "runtime.hpp"
+
+#include <algorithm>
+#include <bit>
+#include <cmath>
+#include <sstream>
+
+namespace nioh1fix::runtime {
+State g{};
+// NiohStutterFix: ajustes para Windows (configuraveis no NiohStutterFix.ini)
+double gSpeedCorrection = 1.0;   // multiplica o intervalo medido; <1 deixa animacoes mais lentas
+UINT gPresentFlags = 0;
+bool gStableInterval = true;
+int gStableTargetFps = kInternalTargetFps;
+int gInputHz = 60;
+int gTickSmooth = 1;   // compensa a alternancia de 2/3 passos de logica por frame
+int gSpeedMode = 0;
+double gRefMul = 2.0;   // fps de referencia = fps medido x gRefMul (original 2)   // onde aplicar o SpeedCorrection: 0 = animacao e jogabilidade, 1 = so jogabilidade (fps de referencia), 2 = so animacao   // taxa de leitura do controle (original do Nioh1Fix: 60)
+std::uint8_t* volatile gProfileTable = nullptr;   // intervalo fixo quando o frame esta no alvo           // original: 0x8 (DXGI_PRESENT_DO_NOT_WAIT)
+float gCameraMul = 1.0f, gCameraSpeed = 1.0f;
+volatile bool gWorldLive = false;
+volatile LONG gTicks60 = 1;
+static LONG FloatBits(float value) { return std::bit_cast<LONG>(value); }
+
+float ReadTimingScale() {
+    return std::bit_cast<float>(InterlockedCompareExchange(&g.timingScaleBits, 0, 0));
+}
+LONG Counter(std::size_t index) {
+    return g.timingData ? InterlockedCompareExchange(g.timingData + index, 0, 0) : 0;
+}
+bool IsThirtyFpsProfile() {
+    if (!g.activeProfile) return false;
+    const LONG profile = *g.activeProfile;
+    return profile == 1 || profile == 2;
+}
+static void PublishTimingScale(double scale) {
+    const LONG bits = FloatBits(IsThirtyFpsProfile() ? 1.0F : float(scale));
+    InterlockedExchange(&g.timingScaleBits, bits);
+    PublishTimingData(bits);
+    // NiohStutterFix: a camera soma um giro fixo por passo do jogo. [9] = giro por passo, [10] = tempo por passo,
+    // os dois em relacao a 60 fps (a escala acima vale 1.0 a 120 fps e deixava a camera 2x mais rapida).
+    if (g.timingData) {
+        const float step = IsThirtyFpsProfile() ? 1.0F : float(scale) * gCameraMul;
+        InterlockedExchange(g.timingData + 9, FloatBits(step * gCameraSpeed));
+        InterlockedExchange(g.timingData + 10, FloatBits(step));
+        // [11] = quem ja recebe o tempo do mundo (1 quando ele segue o quadro real); [12] = quem soma um valor fixo por quadro
+        InterlockedExchange(g.timingData + 11, gWorldLive ? FloatBits(1.0F) : bits);
+        InterlockedExchange(g.timingData + 12, gWorldLive ? FloatBits(step) : bits);
+    }
+}
+float GetNormalizedMotionDelta() {
+    InterlockedIncrement(&g.motionCalls);
+    return IsThirtyFpsProfile() ? 1.0F / 30.0F : ReadTimingScale() / 120.0F;
+}
+static void ClearTransientInput(void* manager) {
+    auto* bytes = static_cast<std::uint8_t*>(manager);
+    for (std::size_t player = 0; player < 4; ++player) {
+        auto* block = bytes + player * 0x1C0;
+        for (std::size_t offset : {0x30U, 0x34U, 0x38U})
+            *reinterpret_cast<std::uint32_t*>(block + offset) = 0;
+    }
+}
+static bool AcceptInputSample() {
+    if (IsThirtyFpsProfile() || g.frequency.QuadPart <= 0) {
+        g.previousInputTick = 0; g.inputAccumulator = 0.0; return true;
+    }
+    LARGE_INTEGER now{};
+    if (!QueryPerformanceCounter(&now)) return true;
+    if (g.previousInputTick <= 0 || now.QuadPart <= g.previousInputTick) {
+        g.previousInputTick = now.QuadPart; g.inputAccumulator = 0.0; return true;
+    }
+    const LONG64 elapsed = now.QuadPart - g.previousInputTick;
+    g.previousInputTick = now.QuadPart;
+    if (double(elapsed) > double(g.frequency.QuadPart) * 0.1) {
+        g.inputAccumulator = 0.0; return true;
+    }
+    const double cadence = double(g.frequency.QuadPart) / double(gInputHz > 0 ? gInputHz : 60);
+    g.inputAccumulator += double(elapsed);
+    // tolerancia de meio intervalo: com o laco do jogo a 1 passo por frame (TickLock), os passos chegam a
+    // ~120 Hz com pequenas variacoes. Sem tolerancia, um passo 0,1 ms adiantado era descartado e o
+    // ClearTransientInput apagava o botao apertado (ataque nao saia).
+    if (g.inputAccumulator < cadence * 0.5) return false;
+    g.inputAccumulator -= cadence;
+    if (g.inputAccumulator < 0.0) g.inputAccumulator = 0.0;
+    else if (g.inputAccumulator > cadence) g.inputAccumulator = std::fmod(g.inputAccumulator, cadence);
+    return true;
+}
+void NormalizedInputUpdate(void* manager) {
+    InterlockedIncrement(&g.inputUpdates);
+    {
+        static volatile LONG shots = 0;
+        if (shots < 6 && (g.inputUpdates % 997) == 0) {
+            InterlockedIncrement(&shots);
+            void* fr[16]{}; USHORT n = RtlCaptureStackBackTrace(0, 16, fr, nullptr);
+            auto base = (std::uintptr_t)GetModuleHandleW(nullptr);
+            std::ostringstream o; o << "InputUpdate stack:";
+            for (USHORT i = 0; i < n; i++) { auto a = (std::uintptr_t)fr[i]; if (a >= base && a < base + 0x2000000) o << " nioh+0x" << std::hex << (a - base); else o << " ?"; }
+            Log(o.str());
+        }
+    }
+    if (!g.originalInputUpdate || AcceptInputSample()) {
+        InterlockedIncrement(&g.inputAccepted);
+        if (g.originalInputUpdate) g.originalInputUpdate(manager);
+    } else {
+        InterlockedIncrement(&g.inputSkipped); ClearTransientInput(manager);
+    }
+}
+bool NormalizedTextScrollUpdate(void* controller) {
+    if (g.timingData) InterlockedIncrement(g.timingData + 8);
+    if (!g.originalTextScrollUpdate) return false;
+    auto* speed = reinterpret_cast<float*>(
+        static_cast<std::uint8_t*>(controller) + 0x10);
+    if (gWorldLive && !IsThirtyFpsProfile()) {
+        // a pausa antes de rolar (+34h) e contada em quadros de 1/60 s
+        const auto* c = static_cast<const std::uint8_t*>(controller);
+        if (gTicks60 == 0 && c[0x2F] && c[0x2C] && *reinterpret_cast<const std::uint16_t*>(c + 0x34)) return false;
+    }
+    const float original = *speed;
+    *speed = original * ReadTimingScale() * (gWorldLive && !IsThirtyFpsProfile() ? gCameraMul : 1.0f);
+    const bool result = g.originalTextScrollUpdate(controller);
+    *speed = original;
+    return result;
+}
+
+// NiohStutterFix: o jogo alterna 2 e 3 passos de logica por frame (media 2,5). Com o mesmo delta por
+// passo, o personagem anda 2 e depois 3 unidades por frame -> tremor. Prevemos o proximo frame
+// (alternancia: proximo = 2*media - atual) e escalamos o delta por media/previsto.
+static double TickSmoothFactor() {
+    static LONG lastIn = 0; static double avg = 0;
+    const LONG in = g.inputUpdates; const int steps = int(in - lastIn); lastIn = in;
+    if (!gTickSmooth || IsThirtyFpsProfile() || steps <= 0 || steps > 8) return 1.0;
+    avg = avg > 0 ? avg * 0.95 + steps * 0.05 : double(steps);
+    if (std::fabs(avg - std::round(avg)) < 0.15) return 1.0;
+    const double next = (std::max)(1.0, std::round(2.0 * avg - steps));
+    return std::clamp(avg / next, 0.5, 2.0);
+}
+HRESULT AggressivePresent(void* renderer, const std::uint8_t* config) {
+    auto* chain = *reinterpret_cast<void**>(static_cast<std::uint8_t*>(renderer) + 0x2FB0);
+    UINT flags = gPresentFlags;
+    if (*config) {
+        if (auto* alternate = *reinterpret_cast<void* const*>(config + sizeof(void*)))
+            chain = alternate;
+        else flags = 0x1;
+    }
+    using Present = HRESULT(STDMETHODCALLTYPE*)(void*, UINT, UINT);
+    const auto present = reinterpret_cast<Present>((*reinterpret_cast<void***>(chain))[8]);
+    LARGE_INTEGER start{}, end{}; QueryPerformanceCounter(&start);
+    const LONG64 previous = InterlockedExchange64(&g.previousPresentTick, start.QuadPart);
+    if (previous > 0 && start.QuadPart > previous) {
+        LONG64 ticks = start.QuadPart - previous;
+        // NiohStutterFix: o limitador da DLL trava em 120; frames dentro de +-20% do alvo usam o
+        // intervalo exato do alvo, para a velocidade nao oscilar frame a frame com o jitter.
+        // gStableTargetFps: fps do limitador (120 padrao, FpsCap>0) ou 0 = fps solto (sem arredondar o intervalo)
+        if (gStableInterval && gStableTargetFps > 0 && g.frequency.QuadPart > 0 && !IsThirtyFpsProfile()) {
+            const LONG64 target = g.frequency.QuadPart / gStableTargetFps;
+            if (ticks > target * 8 / 10 && ticks < target * 12 / 10) ticks = target;
+        }
+        // FpsCap=0 (fps livre ou travado por fora, ex.: RTSS): segue a media dos ultimos frames enquanto o ritmo e estavel,
+        // para o passo do jogo nao tremer com a variacao de cada frame; mudanca maior que 20% vale na hora.
+        static double livre = 0;
+        if (gStableInterval && gStableTargetFps == 0 && !IsThirtyFpsProfile()) {
+            if (livre > 0 && ticks > livre * 0.8 && ticks < livre * 1.2) { livre += (double(ticks) - livre) * 0.1; ticks = LONG64(livre + 0.5); }
+            else livre = double(ticks);
+        } else livre = 0;
+        InterlockedExchange64(&g.lastPresentInterval, ticks);
+        if (g.frequency.QuadPart > 0)
+            PublishTimingScale(UpdateTimingScale(g.timing,
+                double(ticks) * (gSpeedMode == 1 ? 1.0 : gSpeedCorrection) / double(g.frequency.QuadPart), kInternalTargetFps) * TickSmoothFactor());
+    }
+    const HRESULT result = present(chain, 0, flags); QueryPerformanceCounter(&end);
+    InterlockedIncrement(&g.presentCalls);
+    InterlockedAdd64(&g.presentTicks, end.QuadPart - start.QuadPart);
+    if (result == static_cast<HRESULT>(0x887A000AUL))
+        InterlockedIncrement(&g.presentWouldBlock);
+    else if (FAILED(result)) InterlockedIncrement(&g.presentFailures);
+    return result;
+}
+
+float GetGameplayReferenceFps() {
+    if (IsThirtyFpsProfile()) return 30.0F;
+    const LONG64 ticks = InterlockedCompareExchange64(&g.lastPresentInterval, 0, 0);
+    if (ticks <= 0 || g.frequency.QuadPart <= 0) return kInternalTargetFps * 2.0F;
+    return float(std::clamp(double(g.frequency.QuadPart) / (double(ticks) * (gSpeedMode == 2 ? 1.0 : gSpeedCorrection)) * gRefMul,
+                            30.0, 2000.0));
+}
+
+void LogDiagnostics(std::uint8_t* table, DWORD elapsed) {
+    const LONG profile = g.activeProfile ? *g.activeProfile : -1;
+    std::ostringstream out; out << "Frame diagnostics at " << elapsed
+        << " ms: active_profile=" << profile << ", active_target=";
+    if (profile >= 0 && profile < 4)
+        out << *reinterpret_cast<volatile float*>(table + std::size_t(profile) * 12);
+    else out << "unavailable";
+    out << ", present_calls=" << g.presentCalls << ", present_would_block="
+        << g.presentWouldBlock << ", present_failures=" << g.presentFailures
+        << ", gameplay_reference_fps=" << GetGameplayReferenceFps()
+        << ", timing_scale=" << ReadTimingScale() << ", animation_delta="
+        << (IsThirtyFpsProfile() ? 1.0F / 30.0F : ReadTimingScale() / 120.0F)
+        << ", animation_delta_calls=" << g.motionCalls << ", aim_camera_updates="
+        << Counter(2) << ", grass_wind_updates=" << Counter(1)
+        << ", scl_animation_steps=" << Counter(3) << ", statistical_ocean_updates="
+        << Counter(4) << ", cloud_plane_updates=" << Counter(5)
+        << ", cloud_circle_updates=" << Counter(6) << ", cloud_particle_updates="
+        << Counter(7) << PostureTimingDiagnostics()
+        << ", text_scroll_updates=" << Counter(8)
+        << ", input_updates=" << g.inputUpdates
+        << ", input_accepted=" << g.inputAccepted << ", input_skipped=" << g.inputSkipped;
+    const LONG64 ticks = InterlockedCompareExchange64(&g.lastPresentInterval, 0, 0);
+    if (ticks > 0 && g.frequency.QuadPart > 0)
+        out << ", measured_present_fps=" << double(g.frequency.QuadPart) / double(ticks);
+    if (g.presentCalls > 0 && g.frequency.QuadPart > 0)
+        out << ", average_present_us=" << static_cast<long long>(
+            double(g.presentTicks) * 1'000'000.0 / double(g.frequency.QuadPart) /
+            double(g.presentCalls));
+    out << '.'; Log(out.str());
+}
+} // namespace nioh1fix::runtime

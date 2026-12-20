@@ -109,6 +109,10 @@ F8 e F11 são para testes. Se apertar uma delas sem querer, restaure o `NiohStut
 
 Use `Log=1`, jogue até o problema aparecer, feche o jogo e abra uma issue com o `NiohStutterFix.log`, a sua placa de vídeo e os Hz do monitor. O log contém o caminho da pasta do jogo, então confira antes de publicar.
 
+## Tutorial KatanaEngine
+
+O [tutorial KatanaEngine](docs/KatanaEngine/README.md) explica como este mod foi feito e como aplicar o método em outros jogos DirectX 11 da mesma engine. Ele traz um modelo de DLL que só mede os engasgos, para começar um projeto novo.
+
 ## Compilar a partir do código
 
 É preciso ter o Visual Studio 2022 Build Tools com a carga de trabalho de C++ (x64).

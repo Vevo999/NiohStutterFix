@@ -109,6 +109,10 @@ F8 and F11 are for testing. If you press one by accident, restore the original `
 
 Set `Log=1`, play until the problem happens, close the game and open an issue with `NiohStutterFix.log`, your graphics card and your monitor's refresh rate. The log contains the game's folder path, so check it before posting.
 
+## KatanaEngine tutorial
+
+The [KatanaEngine tutorial](docs/KatanaEngine/README.md) (in Portuguese) explains how this mod was made and how to apply the method to other DirectX 11 games on the same engine. It includes a starter DLL that only measures stutter.
+
 ## Building from source
 
 You need the Visual Studio 2022 Build Tools with the C++ workload (x64).

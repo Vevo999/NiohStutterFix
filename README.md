@@ -1,10 +1,10 @@
-﻿![Nioh Stutter Fix](assets/cover.png)
+![Nioh Stutter Fix](assets/cover.png)
 
 **English** | [Português](README.pt-BR.md)
 
-# NiohStutterFix
+# NiohStutterFix: up to 240 Hz
 
-A mod for **Nioh: Complete Edition** (Steam, Windows) that reduces stutter when you move between areas and lets the game run above 60 fps at the correct speed.
+A mod for **Nioh: Complete Edition** (Steam, Windows) that reduces stutter when you move between areas and lets the game run above 60 fps at the correct speed, on monitors up to 240 Hz.
 
 It is a single `dinput8.dll` placed next to the game. It changes the game in memory only: no game file is modified.
 

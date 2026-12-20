@@ -2,9 +2,9 @@
 
 [English](README.md) | **Português**
 
-# NiohStutterFix
+# NiohStutterFix: até 240 Hz
 
-Um mod para **Nioh: Complete Edition** (Steam, Windows) que reduz os engasgos ao passar de uma área para outra e deixa o jogo rodar acima de 60 fps na velocidade certa.
+Um mod para **Nioh: Complete Edition** (Steam, Windows) que reduz os engasgos ao passar de uma área para outra e deixa o jogo rodar acima de 60 fps na velocidade certa, em monitores de até 240 Hz.
 
 É um único `dinput8.dll`, colocado ao lado do jogo. Ele só altera o jogo na memória: nenhum arquivo do jogo é modificado.
 

@@ -3092,17 +3092,25 @@ static void FrameTick() {
     }    // SpeedCorrection=auto: o Nioh1Fix assume (Linux) que a logica do jogo roda 2 passos por Present.
     // No Windows medimos quantas vezes o jogo atualiza a entrada (1 por passo de logica) por Present e
     // ajustamos: correcao = 2 / passos_por_frame.
-    if (g_cfg.fps120 && g_cfg.fps120Speed == 0.0 && g_cfg.tickLock > 0) nioh1fix::runtime::gSpeedCorrection = 2.0 / g_cfg.tickLock;   // 1 passo por frame = cada passo vale 2 do Nioh1Fix
-    else if (g_cfg.fps120 && g_cfg.fps120Speed == 0.0 && (g_frameNo % 60) == 0) {
-        static LONG lp = 0, li = 0; static int64_t lastLog = 0;
+    // A trava de passos (TickLock) da 1 passo por frame, mas so se estiver instalada e se o jogo passar de ~40 fps: abaixo disso a
+    // espera de 25 ms libera passos extras (ex.: 2 por frame a 20 fps). Por isso a correcao segue sempre os passos MEDIDOS;
+    // com a trava funcionando a medida da exatamente TickLock e a correcao fica em 2/TickLock, como antes.
+    if (g_cfg.fps120 && g_cfg.fps120Speed == 0.0 && (g_frameNo % 60) == 0) {
+        static LONG lp = 0, li = 0; static int64_t lastLog = 0; static double lastR = 0;
+        const double locked = g_cfg.tickLock > 0 && g_gameTickOrig ? (double)g_cfg.tickLock : 0.0;
         LONG p = nioh1fix::runtime::g.presentCalls, in = nioh1fix::runtime::g.inputUpdates;
         LONG dp = p - lp, di = in - li; lp = p; li = in;
         if (dp >= 30 && !nioh1fix::runtime::IsThirtyFpsProfile()) {
             double r = double(di) / dp;
-            if (r >= 1.5 && r <= 4.0) {
-                double target = 2.0 / r, cur = nioh1fix::runtime::gSpeedCorrection;
-                nioh1fix::runtime::gSpeedCorrection = cur * 0.7 + target * 0.3;
-                if (Qpc() - lastLog > g_qpf.QuadPart * 15) { Log("Velocidade auto: %.2f passos de logica por frame -> correcao %.3f", r, nioh1fix::runtime::gSpeedCorrection); lastLog = Qpc(); }
+            if (r >= 0.8 && r <= 4.0) {
+                double cur = nioh1fix::runtime::gSpeedCorrection;
+                if (locked && std::fabs(r - locked) < locked * 0.05) nioh1fix::runtime::gSpeedCorrection = 2.0 / locked;   // trava ok: valor exato
+                else nioh1fix::runtime::gSpeedCorrection = cur * 0.7 + (2.0 / r) * 0.3;
+                const bool changed = std::fabs(r - lastR) > 0.1; lastR = r;
+                if (Qpc() - lastLog > g_qpf.QuadPart * 15 || (changed && Qpc() - lastLog > g_qpf.QuadPart)) {
+                    Log("Velocidade auto: %.2f passos de logica por frame -> correcao %.3f (trava de passos %s)", r, nioh1fix::runtime::gSpeedCorrection, locked ? "instalada" : "fora");
+                    lastLog = Qpc();
+                }
             }
         }
     }    { static bool dumped = false; if (g_cfg.dumpExe && !dumped && g_frameNo >= 900) { dumped = true; DumpImage(); } }
@@ -4080,7 +4088,7 @@ static void Init() {    QueryPerformanceFrequency(&g_qpf);
         if (g_log) setvbuf(g_log, nullptr, _IOFBF, 64 * 1024);
     }
     if (g_log) if (HANDLE h = CreateThread(nullptr, 0, [](LPVOID) -> DWORD { for (;;) { Sleep(2000); LogFlush(); } }, nullptr, 0, nullptr)) CloseHandle(h);   // se o PC travar, o log mostra ate onde foi
-    Log("NiohStutterFix v1.5 carregado. Pasta: %ls", g_gameDir);
+    Log("NiohStutterFix v1.5.1 carregado. Pasta: %ls", g_gameDir);
     SYSTEM_INFO si; GetSystemInfo(&si);
     DWORD_PTR pm = 0, sm = 0; GetProcessAffinityMask(GetCurrentProcess(), &pm, &sm);
     MEMORYSTATUSEX ms{ sizeof(ms) }; GlobalMemoryStatusEx(&ms);

@@ -1,6 +1,6 @@
 ![Nioh Stutter Fix](assets/cover.png)
 
-**English** | [Português](README.pt-BR.md) | [Instalação em português](#instalação-em-português) | [Tutorial KatanaEngine](docs/KatanaEngine/README.md)
+**English** | [Português](README.pt-BR.md) | [Como usar o mod (tutorial em português)](#como-usar-o-mod-tutorial-em-português)
 
 # NiohStutterFix: up to 240 Hz
 
@@ -37,18 +37,6 @@ Larger spikes are still expected during loading screens, on the first visit to a
 5. Start the game from Steam. In the game's settings, keep the **60 fps** mode. The mod takes care of the rest.
 
 **To uninstall**, delete those three files from the game folder.
-
-## Instalação em português
-
-1. Feche o jogo.
-2. Baixe o pacote mais recente na página [Releases](https://github.com/Vevo999/NiohStutterFix/releases/latest) e extraia.
-3. Se a pasta do jogo já tiver um `dinput8.dll` ou um `NiohStutterFix.ini`, faça uma cópia de segurança.
-4. Copie `dinput8.dll`, `NiohStutterFix.ini` e `NiohStutterFix_pool.txt` para a pasta do jogo, ao lado do `nioh.exe`.
-5. Abra o jogo pela Steam e deixe o modo de **60 fps** nas configurações do jogo. O mod cuida do resto.
-
-**Para desinstalar**, apague esses três arquivos da pasta do jogo.
-
-O limite de fps, as teclas e as outras opções estão na [página completa em português](README.pt-BR.md). Para aplicar o método em outros jogos da mesma engine, veja o [tutorial KatanaEngine](docs/KatanaEngine/README.md).
 
 ## Requirements
 
@@ -120,6 +108,89 @@ F8 and F11 are for testing. If you press one by accident, restore the original `
 ## Reporting a problem
 
 Set `Log=1`, play until the problem happens, close the game and open an issue with `NiohStutterFix.log`, your graphics card and your monitor's refresh rate. The log contains the game's folder path, so check it before posting.
+
+## Como usar o mod (tutorial em português)
+
+### Instalação
+
+1. Feche o jogo.
+2. Baixe o pacote mais recente na página [Releases](https://github.com/Vevo999/NiohStutterFix/releases/latest) e extraia.
+3. Se a pasta do jogo já tiver um `dinput8.dll` ou um `NiohStutterFix.ini`, faça uma cópia de segurança.
+4. Copie `dinput8.dll`, `NiohStutterFix.ini` e `NiohStutterFix_pool.txt` para a pasta do jogo, ao lado do `nioh.exe`. Por exemplo: `C:\Program Files (x86)\Steam\steamapps\common\Nioh`.
+5. Abra o jogo pela Steam. Nas configurações do jogo, deixe o modo de **60 fps**. O mod cuida do resto.
+
+**Para desinstalar**, apague esses três arquivos da pasta do jogo.
+
+### Requisitos
+
+- A versão atual de Nioh: Complete Edition na Steam. Outras versões do executável não são suportadas.
+- Windows 10 ou 11, 64 bits.
+- Para passar de 60 fps: um monitor acima de 60 Hz.
+- RAM e memória de vídeo livres. O mod deixa buffers e texturas prontos, usando até 1/6 da memória de vídeo (1/3 em placas com 24 GB ou mais).
+
+Se você usa outro limitador de fps, como o RivaTuner, o Special K ou o do driver da placa de vídeo, desligue-o para os dois não brigarem.
+
+### Limite de fps
+
+Edite `FpsCap` no `NiohStutterFix.ini`. Dá para trocar com o jogo aberto: salve o arquivo e espere um ou dois segundos.
+
+| Valor | Resultado |
+|---|---|
+| `FpsCap=auto` | 5% abaixo dos Hz do monitor (padrão) |
+| `FpsCap=120` | Trava fixa nesse número |
+| `FpsCap=0` | Sem limite |
+
+Com `auto`:
+
+| Monitor | Limite |
+|---|---|
+| 120 Hz | 114 fps |
+| 144 Hz | 136 fps |
+| 165 Hz | 156 fps |
+| 240 Hz | 228 fps |
+
+A porcentagem fica em `FpsCapBelowHz`. Se o seu PC não segurar o limite automático nas cenas pesadas, uma trava fixa mais baixa dá um resultado mais estável.
+
+### Configurações principais
+
+| Opção | Padrão | Para que serve |
+|---|---|---|
+| `[Fps120] Enable` | 1 | 1 = fps alto; 0 = os 60 fps originais |
+| `[Fps120] CameraSpeed` | 1.00 | Velocidade do giro da câmera (1.00 = igual a 60 fps) |
+| `[Fps120] MotionBlurScale` | 0 | 0 = sem motion blur; 1 = original |
+| `[Fps120] Hotkeys` | 1 | 0 = desliga todas as teclas do mod |
+| `[Display] NoVSync` | auto | auto = detecta G-Sync/FreeSync; 1 = v-sync sempre desligado; 0 = sempre ligado |
+| `[Quality] CullDistanceScale` | 2 | Distância em que os objetos aparecem. Se pesar, tente 1.5 ou 1 |
+| `[Quality] TextureLodBias` | -0.5 | Nitidez das texturas distantes (0 = original) |
+| `[Quality] Anisotropic` | 16 | Filtro anisotrópico (0 = o do jogo) |
+| `[D3D] TextureReuse` | 1 | Reaproveita texturas que já estão na placa de vídeo |
+| `[General] Log` | 0 | 1 = grava o `NiohStutterFix.log`, útil para relatar um problema |
+
+Para jogar nos 60 fps originais com as correções de engasgo, use `config/NiohStutterFix_60fps.ini` e renomeie para `NiohStutterFix.ini`.
+
+### Teclas
+
+Cada tecla grava a escolha no arquivo ini.
+
+| Tecla | Função |
+|---|---|
+| F5 | Trava de lógica: 2 bips = ligada (recomendado), 1 bip = desligada |
+| F7 | Motion blur: 1 bip = original, 2 = metade, 3 = desligado |
+| F9 | Correção manual de velocidade. O padrão é `SpeedCorrection=auto`, então não deve ser necessária |
+| F10 | Roupa: 2 bips = em todo frame (recomendado) |
+
+F8 e F11 são para testes. Se apertar uma delas sem querer, restaure o `NiohStutterFix.ini` original.
+
+### Outros mods
+
+- **ReShade** funciona normalmente.
+- **Mods que trazem o próprio `dinput8.dll`:** não substitua o deste mod. Renomeie o outro arquivo (por exemplo, `OutroMod.dll`) e coloque-o em uma pasta `DLLMods` dentro da pasta do jogo. Este mod carrega ele.
+- **Mods ASI:** copie só os arquivos `.asi` e `.ini`. Eles são carregados da pasta do jogo, de `scripts` e de `plugins`.
+- **SCSKiller, 3DMigoto e outros mods que trocam o Direct3D** (`d3d11.dll` ou `dxgi.dll`) trazem os engasgos de volta, por isso são movidos para a pasta `_d3d_bloqueados` quando o jogo abre. Para permitir, use `BlockD3DMods=0` e devolva o arquivo.
+
+### Relatar um problema
+
+Use `Log=1`, jogue até o problema aparecer, feche o jogo e abra uma issue com o `NiohStutterFix.log`, a sua placa de vídeo e os Hz do monitor. O log contém o caminho da pasta do jogo, então confira antes de publicar.
 
 ## KatanaEngine tutorial
 

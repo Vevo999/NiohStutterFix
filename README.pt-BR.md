@@ -1,6 +1,6 @@
 ![Nioh Stutter Fix](assets/cover.png)
 
-[English](README.md) | **Português** | [Tutorial KatanaEngine](docs/KatanaEngine/README.md)
+[English](README.md) | **Português**
 
 # NiohStutterFix: até 240 Hz
 

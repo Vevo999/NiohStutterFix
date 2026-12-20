@@ -1,6 +1,6 @@
 ![Nioh Stutter Fix](assets/cover.png)
 
-**English** | [Português](README.pt-BR.md)
+**English** | [Português](README.pt-BR.md) | [Instalação em português](#instalação-em-português) | [Tutorial KatanaEngine](docs/KatanaEngine/README.md)
 
 # NiohStutterFix: up to 240 Hz
 
@@ -37,6 +37,18 @@ Larger spikes are still expected during loading screens, on the first visit to a
 5. Start the game from Steam. In the game's settings, keep the **60 fps** mode. The mod takes care of the rest.
 
 **To uninstall**, delete those three files from the game folder.
+
+## Instalação em português
+
+1. Feche o jogo.
+2. Baixe o pacote mais recente na página [Releases](https://github.com/Vevo999/NiohStutterFix/releases/latest) e extraia.
+3. Se a pasta do jogo já tiver um `dinput8.dll` ou um `NiohStutterFix.ini`, faça uma cópia de segurança.
+4. Copie `dinput8.dll`, `NiohStutterFix.ini` e `NiohStutterFix_pool.txt` para a pasta do jogo, ao lado do `nioh.exe`.
+5. Abra o jogo pela Steam e deixe o modo de **60 fps** nas configurações do jogo. O mod cuida do resto.
+
+**Para desinstalar**, apague esses três arquivos da pasta do jogo.
+
+O limite de fps, as teclas e as outras opções estão na [página completa em português](README.pt-BR.md). Para aplicar o método em outros jogos da mesma engine, veja o [tutorial KatanaEngine](docs/KatanaEngine/README.md).
 
 ## Requirements
 

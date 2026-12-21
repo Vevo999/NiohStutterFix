@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <cstring>
 #include <sstream>
 
 namespace nioh1fix::runtime {
@@ -12,7 +13,6 @@ double gSpeedCorrection = 1.0;   // multiplica o intervalo medido; <1 deixa anim
 UINT gPresentFlags = 0;
 bool gStableInterval = true;
 int gStableTargetFps = kInternalTargetFps;
-int gInputHz = 60;
 int gTickSmooth = 1;   // compensa a alternancia de 2/3 passos de logica por frame
 int gSpeedMode = 0;
 double gRefMul = 2.0;   // fps de referencia = fps medido x gRefMul (original 2)   // onde aplicar o SpeedCorrection: 0 = animacao e jogabilidade, 1 = so jogabilidade (fps de referencia), 2 = so animacao   // taxa de leitura do controle (original do Nioh1Fix: 60)
@@ -52,39 +52,49 @@ float GetNormalizedMotionDelta() {
     InterlockedIncrement(&g.motionCalls);
     return IsThirtyFpsProfile() ? 1.0F / 30.0F : ReadTimingScale() / 120.0F;
 }
-static void ClearTransientInput(void* manager) {
-    auto* bytes = static_cast<std::uint8_t*>(manager);
-    for (std::size_t player = 0; player < 4; ++player) {
-        auto* block = bytes + player * 0x1C0;
-        for (std::size_t offset : {0x30U, 0x34U, 0x38U})
-            *reinterpret_cast<std::uint32_t*>(block + offset) = 0;
-    }
-}
-static bool AcceptInputSample() {
-    if (IsThirtyFpsProfile() || g.frequency.QuadPart <= 0) {
-        g.previousInputTick = 0; g.inputAccumulator = 0.0; return true;
-    }
+// NiohStutterFix: a rotina do controle (nioh+0xFAC1D0) conta, a cada chamada, ha quanto tempo cada botao esta apertado,
+// a repeticao dos menus (16 chamadas e depois 1 a cada 4) e a duracao da vibracao, sempre supondo 60 chamadas por segundo.
+// Ela continua rodando em todo passo, para nenhum botao se perder, mas os contadores so avancam 60 vezes por segundo.
+static bool InputTick60() {
     LARGE_INTEGER now{};
-    if (!QueryPerformanceCounter(&now)) return true;
-    if (g.previousInputTick <= 0 || now.QuadPart <= g.previousInputTick) {
-        g.previousInputTick = now.QuadPart; g.inputAccumulator = 0.0; return true;
-    }
-    const LONG64 elapsed = now.QuadPart - g.previousInputTick;
+    if (IsThirtyFpsProfile() || g.frequency.QuadPart <= 0 || !QueryPerformanceCounter(&now)) { g.previousInputTick = 0; g.inputAccumulator = 0.0; return true; }
+    const LONG64 elapsed = now.QuadPart - g.previousInputTick, previous = g.previousInputTick;
     g.previousInputTick = now.QuadPart;
-    if (double(elapsed) > double(g.frequency.QuadPart) * 0.1) {
-        g.inputAccumulator = 0.0; return true;
-    }
-    const double cadence = double(g.frequency.QuadPart) / double(gInputHz > 0 ? gInputHz : 60);
+    const double cadence = double(g.frequency.QuadPart) / 60.0;
+    if (previous <= 0 || elapsed <= 0 || double(elapsed) > double(g.frequency.QuadPart) * 0.1) { g.inputAccumulator = 0.0; return true; }
     g.inputAccumulator += double(elapsed);
-    // tolerancia de meio intervalo: com o laco do jogo a 1 passo por frame (TickLock), os passos chegam a
-    // ~120 Hz com pequenas variacoes. Sem tolerancia, um passo 0,1 ms adiantado era descartado e o
-    // ClearTransientInput apagava o botao apertado (ataque nao saia).
-    if (g.inputAccumulator < cadence * 0.5) return false;
-    g.inputAccumulator -= cadence;
-    if (g.inputAccumulator < 0.0) g.inputAccumulator = 0.0;
-    else if (g.inputAccumulator > cadence) g.inputAccumulator = std::fmod(g.inputAccumulator, cadence);
+    if (g.inputAccumulator < cadence * 0.5) return false;   // meio intervalo de folga; o saldo negativo mantem a media em 60
+    g.inputAccumulator = (std::min)(g.inputAccumulator - cadence, cadence * 0.5);
     return true;
 }
+struct InputCounters {
+    static constexpr std::size_t kPlayers = 4, kButtons = 22, kStride = 0x1C0;
+    std::uint32_t delay[kPlayers][kButtons], repeat[kPlayers][kButtons], state[kPlayers][kButtons], rumble[kPlayers][2], idle[kPlayers];
+    static std::uint32_t* At(void* manager, std::size_t player, std::size_t offset) {
+        return reinterpret_cast<std::uint32_t*>(static_cast<std::uint8_t*>(manager) + player * kStride + offset);
+    }
+    void Save(void* m) {
+        for (std::size_t p = 0; p < kPlayers; ++p) {
+            std::memcpy(delay[p], At(m, p, 0x3C), sizeof(delay[p])); std::memcpy(repeat[p], At(m, p, 0x94), sizeof(repeat[p]));
+            std::memcpy(state[p], At(m, p, 0xEC), sizeof(state[p])); std::memcpy(rumble[p], At(m, p, 0x154), sizeof(rumble[p]));
+        }
+        std::memcpy(idle, At(m, 0, 0x7B0), sizeof(idle));
+    }
+    void Hold(void* m) const {   // desfaz so o avanco de tempo; aperto, soltura e zeragem ficam como o jogo deixou
+        for (std::size_t p = 0; p < kPlayers; ++p) {
+            auto* d = At(m, p, 0x3C); auto* r = At(m, p, 0x94); auto* s = At(m, p, 0xEC); auto* v = At(m, p, 0x154);
+            bool held = false;
+            for (std::size_t b = 0; b < kButtons; ++b) {
+                if (d[b] && delay[p][b]) { d[b] = delay[p][b]; r[b] = repeat[p][b]; held = true; }
+                if (s[b] == state[p][b] + 1) s[b] = state[p][b];
+            }
+            if (held) *At(m, p, 0x38) = *At(m, p, 0x30);   // sem repeticao neste passo, so o que acabou de ser apertado
+            for (int k = 0; k < 2; ++k) if (rumble[p][k] && v[k] == rumble[p][k] - 1) v[k] = rumble[p][k];
+            auto* i = At(m, 0, 0x7B0) + p;
+            if (*i == idle[p] + 1) *i = idle[p];
+        }
+    }
+};
 void NormalizedInputUpdate(void* manager) {
     InterlockedIncrement(&g.inputUpdates);
     {
@@ -98,12 +108,11 @@ void NormalizedInputUpdate(void* manager) {
             Log(o.str());
         }
     }
-    if (!g.originalInputUpdate || AcceptInputSample()) {
-        InterlockedIncrement(&g.inputAccepted);
-        if (g.originalInputUpdate) g.originalInputUpdate(manager);
-    } else {
-        InterlockedIncrement(&g.inputSkipped); ClearTransientInput(manager);
-    }
+    if (!g.originalInputUpdate) return;
+    if (InputTick60()) { InterlockedIncrement(&g.inputAccepted); g.originalInputUpdate(manager); return; }
+    static InputCounters before;   // so a thread do jogo passa aqui
+    before.Save(manager); g.originalInputUpdate(manager); before.Hold(manager);
+    InterlockedIncrement(&g.inputSkipped);
 }
 bool NormalizedTextScrollUpdate(void* controller) {
     if (g.timingData) InterlockedIncrement(g.timingData + 8);

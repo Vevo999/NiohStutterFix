@@ -103,8 +103,8 @@ struct Config {
     int stagingToDynamicMaxKB = 1024;
     int dumpExe = 0;
     int clothFix = 1;
-    int inputHz = 120;
     int speedMode = 0;
+    bool testKeys = false, iniSpeed = false;   // teclas de teste ligadas; o .ini tinha valores de velocidade alterados
     int hotkeys = 1;
     int fpsCap = -1;
     bool capAuto = false;     // FpsCap=auto: Hz do monitor do jogo menos capBelow %
@@ -237,14 +237,13 @@ static void LoadConfig() {
     g_cfg.bufferPoolStaging      = I(L"D3D", L"BufferPoolStaging", g_cfg.bufferPoolStaging);
     g_cfg.dumpExe = I(L"Debug", L"DumpExe", 0);
     g_cfg.clothFix = I(L"Fps120", L"ClothFix", g_cfg.clothFix);
-    g_cfg.inputHz = I(L"Fps120", L"InputHz", 120);
     g_cfg.speedMode = I(L"Fps120", L"SpeedMode", 0);
     g_cfg.hotkeys = I(L"Fps120", L"Hotkeys", 1);
     g_cfg.fpsCap = I(L"Fps120", L"FpsCap", -1);
     g_cfg.capBelow = std::clamp(I(L"Fps120", L"FpsCapBelowHz", 5), 0, 50);
     { wchar_t b[16]{}; GetPrivateProfileStringW(L"Fps120", L"FpsCap", L"", b, 16, GamePath(L"NiohStutterFix.ini").c_str()); if (!_wcsicmp(b, L"auto")) { g_cfg.capAuto = true; g_cfg.fpsCap = 120; } }
     g_cfg.pace = I(L"Limiter", L"Pace", 0);
-    g_cfg.worldTime = I(L"Fps120", L"WorldTime", 0);
+    g_cfg.worldTime = I(L"Fps120", L"WorldTime", 1);   // 1 tambem quando o .ini e de uma versao antiga, sem esta linha
     g_cfg.camFix = I(L"Fps120", L"CamFix", g_cfg.worldTime);
     g_cfg.clothStep = I(L"Fps120", L"ClothStep", 1);
     g_cfg.travCap = std::clamp(I(L"Fps120", L"TraversalCap", 0), 0, 1000);
@@ -255,6 +254,10 @@ static void LoadConfig() {
     g_cfg.flipModel = I(L"Display", L"FlipModel", 1);
     { wchar_t b[16]; GetPrivateProfileStringW(L"Display", L"NoVSync", L"auto", b, 16, ini.c_str()); g_cfg.noVsync = _wcsicmp(b, L"auto") == 0 ? 2 : _wtoi(b); }
     g_cfg.tickLock = std::clamp(I(L"Fps120", L"TickLock", 1), 0, 4);
+    // Estes valores mudam a velocidade do jogo e as teclas de teste antigas (F5, F8, F9 e F11) os gravavam no .ini.
+    // Fora do modo de teste ([Debug] TestKeys=1) valem sempre os corretos, mesmo que o .ini tenha ficado alterado.
+    g_cfg.testKeys = I(L"Debug", L"TestKeys", 0) != 0;
+    if (g_cfg.fps120 && !g_cfg.testKeys) { g_cfg.iniSpeed = g_cfg.tickLock != 1 || g_cfg.fps120Speed != 0.0 || g_cfg.speedMode != 0 || g_cfg.clothMask != 7; g_cfg.tickLock = 1; g_cfg.fps120Speed = 0.0; g_cfg.speedMode = 0; g_cfg.clothMask = 7; }
     g_cfg.tickLead = std::clamp(I(L"Fps120", L"TickLead", 1), 1, 3);
     { wchar_t b[32]; GetPrivateProfileStringW(L"Quality", L"TextureLodBias", L"0", b, 32, ini.c_str()); g_cfg.lodBias = (float)std::clamp(_wtof(b), -3.0, 3.0); }
     g_cfg.aniso = std::clamp(I(L"Quality", L"Anisotropic", 0), 0, 16);
@@ -2615,7 +2618,45 @@ static void LowLatencyPace() {
     g_simNext += period; s_llTicks++;
 }
 static std::atomic<int64_t> g_tickBegin{0}, g_tickEnd{0};   // ultimo passo da logica (so para o registro de quadros fora do ritmo)
+// Scripts do cenario. Os roteiros das fases (nioh+0x8871C0) e dos objetos (nioh+0x94FD10: portas, relampagos, armadilhas) contam o
+// tempo em passos do jogo, feitos para 60 por segundo. A 228 fps corriam 3,8x rapidos: o relampago piscava sem parar e a porta era
+// retirada antes de terminar a animacao. O mesmo vale para os movimentos que eles pedem (nioh+0x95FFF0). Aqui andam 60 vezes por segundo.
+static volatile LONG g_scriptTicks = 1;   // passos de 1/60 s neste passo do jogo; so a thread do jogo escreve, antes de tudo rodar
+static std::atomic<uint64_t> s_scMission{0}, s_scObject{0}, s_scObjectRun{0}, s_scMissionRun{0};
+typedef bool (*ScriptTick_t)(void*);
+typedef void (*ScriptMove_t)(void*, float);
+static ScriptTick_t g_missionTick = nullptr, g_objectTick = nullptr;
+static ScriptMove_t g_objectMove = nullptr;
+static void UpdateScriptTicks() {
+    namespace rt = nioh1fix::runtime; static double acc = 0;
+    if (rt::IsThirtyFpsProfile()) { acc = 0; g_scriptTicks = 1; return; }
+    acc += std::clamp((double)rt::ReadTimingScale() * rt::gCameraMul, 0.0, 4.0);
+    const LONG n = (LONG)(acc + 1e-4); acc -= n; g_scriptTicks = n;
+}
+static bool h_MissionTick(void* s) { s_scMission++; bool r = true; for (LONG i = g_scriptTicks; i > 0; i--) { s_scMissionRun++; r = g_missionTick(s); } return r; }
+static bool h_ObjectTick(void* s) { s_scObject++; bool r = true; for (LONG i = g_scriptTicks; i > 0 && r; i--) { s_scObjectRun++; r = g_objectTick(s); } return r; }
+static void h_ObjectMove(void* m, float frames) { for (LONG i = g_scriptTicks; i > 0; i--) g_objectMove(m, frames); }
+static void PatchScripts(uint8_t* base, uint8_t* mem) {
+    if (!g_cfg.fps120 || !g_cfg.worldTime) return;
+    struct { uint32_t at, op, to; int stub; } const sites[] = {   // at = instrucao, op = bytes antes do deslocamento
+        { 0x882123, 1, 0x8871C0, 0 }, { 0xE33C86, 1, 0x94FD10, 1 }, { 0xE33F29, 1, 0x94FD10, 1 }, { 0xE37302, 1, 0x94FD10, 1 }, { 0x77F599, 2, 0x94FD10, 1 }, { 0xE3679B, 1, 0x95FFF0, 2 } };
+    for (auto& s : sites) {
+        const uint8_t* p = base + s.at; const bool op = s.op == 1 ? p[0] == 0xE8 : p[0] == 0x0F && p[1] == 0x85;
+        if (!op || (uint32_t)(p + s.op + 4 + *(const int32_t*)(p + s.op) - base) != s.to) { Log("Scripts: codigo diferente em nioh+0x%X -> ritmo original", s.at); return; }
+    }
+    g_missionTick = (ScriptTick_t)(base + 0x8871C0); g_objectTick = (ScriptTick_t)(base + 0x94FD10); g_objectMove = (ScriptMove_t)(base + 0x95FFF0);
+    void* const to[] = { (void*)&h_MissionTick, (void*)&h_ObjectTick, (void*)&h_ObjectMove };
+    for (int i = 0; i < 3; i++) { uint8_t* m = mem + i * 16; m[0] = 0xFF; m[1] = 0x25; *(int32_t*)(m + 2) = 0; *(uint64_t*)(m + 6) = (uint64_t)to[i]; }
+    FlushInstructionCache(GetCurrentProcess(), mem, 64);
+    int n = 0;
+    for (auto& s : sites) {
+        uint8_t* p = base + s.at + s.op; DWORD old; if (!VirtualProtect(p, 4, PAGE_EXECUTE_READWRITE, &old)) continue;
+        *(int32_t*)p = (int32_t)(mem + s.stub * 16 - (p + 4)); VirtualProtect(p, 4, old, &old); FlushInstructionCache(GetCurrentProcess(), p, 4); n++;
+    }
+    Log("Scripts: fases e objetos do cenario a 60 passos por segundo (%d de %d pontos)", n, (int)std::size(sites));
+}
 static bool __fastcall h_GameTick(void* obj) {
+    UpdateScriptTicks();
     s_gameTicks++;
     if (!g_gameTid.load()) g_gameTid = GetCurrentThreadId();
     if (g_cfg.tickLock > 0 && g_presentEvt && !nioh1fix::runtime::IsThirtyFpsProfile()) {
@@ -2952,8 +2993,21 @@ static void PatchWorld(uint8_t* base, uint8_t* mem) {
     rt::gWorldLive = true;
     Log("Mundo: relogio segue o quadro real (%d de %d pontos)", n, (int)(std::size(real) + std::size(frames) + 3));
 }
+// Troca dos filtros de cor do ambiente (nioh+0x9CBBE0): a transicao desconta 1 quadro fixo por passo, ou seja, 2,6x rapida a 157 fps.
+// A instrucao passa a ler o passo real em quadros de 60 fps (slot [12]).
+static void PatchFilterFade(uint8_t* base) {
+    static const uint8_t expect[8] = { 0xF3, 0x0F, 0x10, 0x35, 0x2A, 0xCD, 0xBB, 0x00 };   // movss xmm6, [nioh+0x1588938] (1.0)
+    uint8_t* at = base + 0x9CBC06; auto* slots = (uint8_t*)nioh1fix::runtime::g.timingData;
+    if (!nioh1fix::runtime::gWorldLive || !slots) return;
+    const int64_t d = slots + 12 * sizeof(LONG) - (at + 8);
+    if (memcmp(at, expect, 8) || d != (int32_t)d) { Log("Filtros de cor: codigo diferente ou memoria longe -> originais"); return; }
+    DWORD old; if (!VirtualProtect(at, 8, PAGE_EXECUTE_READWRITE, &old)) return;
+    InterlockedExchange((volatile LONG*)(at + 4), (LONG)d); VirtualProtect(at, 8, old, &old); FlushInstructionCache(GetCurrentProcess(), at, 8);
+    Log("Filtros de cor: transicao segue o quadro real");
+}
 static bool SafeRead(uint64_t at, void* out, size_t n) { __try { memcpy(out, (const void*)at, n); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; } }
 static void WorldStats() {
+    if (const uint64_t m = s_scMission.exchange(0), o = s_scObject.exchange(0), mr = s_scMissionRun.exchange(0), r = s_scObjectRun.exchange(0); m || o) Log("  Scripts: fase %llu passos do jogo -> %llu executados; objetos %llu -> %llu", m, mr, o, r);
     if (!g_world || !g_worldSeen) return;
     auto* slots = (volatile float*)nioh1fix::runtime::g.timingData; float dt = 0, grass[4] = {}, ui[6] = {}; uint64_t ctx = 0;
     if (g_worldSeen[0] && SafeRead(g_worldSeen[0] + 0x50, &ctx, 8) && ctx) { SafeRead(ctx + 0x18322C, &dt, 4); SafeRead(ctx + 0x182EC0 + 0x2C, grass, 16); }
@@ -3016,8 +3070,9 @@ static void PatchGameTick() {    static bool done = false; if (done) return; don
     PatchChain(base, mem + 64);
     PatchPose(base, mem + 0x100);
     PatchCamera(base, mem + 0x140);
-    PatchWorld(base, mem + 0x200);
+    PatchWorld(base, mem + 0x200); PatchFilterFade(base);
     PatchCamAnim(base, mem + 0x900);
+    PatchScripts(base, mem + 0xA00);
 }
 
 // Pop-in: o jogo tem escalas globais da distancia de corte dos modelos (scripts Graphics::SetSetModel/
@@ -3252,7 +3307,7 @@ static void FrameTick() {
             }
         }
         static bool f9prev = false;
-        bool f9 = (GetAsyncKeyState(VK_F9) & 0x8000) != 0;
+        bool f9 = g_cfg.testKeys && (GetAsyncKeyState(VK_F9) & 0x8000) != 0;
         if (f9 && !f9prev) {
             static const double lv[] = { 1.0, 0.75, 0.5 };
             int cur = 0; for (int i = 0; i < 3; i++) if (std::fabs(nioh1fix::runtime::gSpeedCorrection - lv[i]) < 0.01) cur = i;
@@ -3282,7 +3337,7 @@ static void FrameTick() {
         f10prev = f10;
         // F11: onde a correcao de velocidade e aplicada (1 bip = animacao+jogabilidade, 2 = so jogabilidade, 3 = so animacao)
         static bool f11prev = false;
-        bool f11 = (GetAsyncKeyState(VK_F11) & 0x8000) != 0;
+        bool f11 = g_cfg.testKeys && (GetAsyncKeyState(VK_F11) & 0x8000) != 0;
         if (f11 && !f11prev) {
             static const double mul[3] = { 2.0, 1.0, 4.0 };
             int nm = 0; for (int q = 0; q < 3; q++) if (mul[q] == nioh1fix::runtime::gRefMul) nm = (q + 1) % 3;
@@ -3296,7 +3351,7 @@ static void FrameTick() {
         f11prev = f11;
         // F8: quais rotinas de tecido ficam presas a 60 Hz (1 bip = todas, 2 = ancoras livres, 3 = passo livre, 4 = swing livre)
         static bool f8prev = false;
-        bool f8 = (GetAsyncKeyState(VK_F8) & 0x8000) != 0;
+        bool f8 = g_cfg.testKeys && (GetAsyncKeyState(VK_F8) & 0x8000) != 0;
         if (f8 && !f8prev) {
             static const int masks[4] = { 7, 6, 5, 3 };
             int k = 0; for (int q = 0; q < 4; q++) if (masks[q] == g_cfg.clothMask) k = q;
@@ -3324,7 +3379,7 @@ static void FrameTick() {
         f7prev = f7;
         // F5: liga/desliga a compensacao dos passos 2/3 (1 bip = desligada, 2 = ligada)
         static bool f5prev = false;
-        bool f5 = (GetAsyncKeyState(VK_F5) & 0x8000) != 0;
+        bool f5 = g_cfg.testKeys && (GetAsyncKeyState(VK_F5) & 0x8000) != 0;
         if (f5 && !f5prev) {
             int v = g_cfg.tickLock ? 0 : 1; g_cfg.tickLock = v ? 1 : 0;
             WritePrivateProfileStringW(L"Fps120", L"TickLock", v ? L"1" : L"0", GamePath(L"NiohStutterFix.ini").c_str());
@@ -3623,7 +3678,7 @@ static DWORD WINAPI AutoCapThread(LPVOID) {
     for (;; Sleep(2000)) { const double hz = MonitorHz(g_capWnd); if (const int c = AutoCapFor(hz)) { g_autoHz = (int)std::lround(hz); g_autoCap = c; } }
 }
 static void StartAutoCap() { static std::atomic<bool> on{false}; if (!on.exchange(true)) if (HANDLE h = CreateThread(nullptr, 0, AutoCapThread, nullptr, 0, nullptr)) CloseHandle(h); }
-static void SetCap(int cap) { g_cfg.fpsCap = cap; nioh1fix::runtime::gStableTargetFps = cap; nioh1fix::runtime::gInputHz = cap ? std::max(120, cap) : 1000; }
+static void SetCap(int cap) { g_cfg.fpsCap = cap; nioh1fix::runtime::gStableTargetFps = cap; }
 static void ReloadCap() {
     if (g_cfg.capAuto && g_cfg.fps120) if (const int c = g_autoCap; c && c != g_cfg.fpsCap) { SetCap(c); Log("FpsCap automatico: monitor %d Hz -> %d fps (%d%% abaixo)", g_autoHz.load(), c, g_cfg.capBelow); }
     static int64_t next = 0; static FILETIME seen{}; const int64_t now = Qpc();
@@ -4088,7 +4143,7 @@ static void Init() {    QueryPerformanceFrequency(&g_qpf);
         if (g_log) setvbuf(g_log, nullptr, _IOFBF, 64 * 1024);
     }
     if (g_log) if (HANDLE h = CreateThread(nullptr, 0, [](LPVOID) -> DWORD { for (;;) { Sleep(2000); LogFlush(); } }, nullptr, 0, nullptr)) CloseHandle(h);   // se o PC travar, o log mostra ate onde foi
-    Log("NiohStutterFix v1.5.1 carregado. Pasta: %ls", g_gameDir);
+    Log("NiohStutterFix v1.5.2 carregado. Pasta: %ls", g_gameDir);
     SYSTEM_INFO si; GetSystemInfo(&si);
     DWORD_PTR pm = 0, sm = 0; GetProcessAffinityMask(GetCurrentProcess(), &pm, &sm);
     MEMORYSTATUSEX ms{ sizeof(ms) }; GlobalMemoryStatusEx(&ms);
@@ -4129,16 +4184,15 @@ static void Init() {    QueryPerformanceFrequency(&g_qpf);
         nioh1fix::runtime::gPresentFlags = (UINT)g_cfg.fps120PresentFlags;
         nioh1fix::runtime::gSpeedMode = std::clamp(g_cfg.speedMode, 0, 2);
         nioh1fix::runtime::gTickSmooth = g_cfg.tickSmooth;
-        nioh1fix::runtime::gCameraMul = g_cfg.tickLock > 0 ? 0.5f : 1.0f;   // a escala do Nioh1Fix vale 2 por passo de 1/60 s
+        nioh1fix::runtime::gCameraMul = 0.5f;   // a escala do Nioh1Fix vale 2 por passo de 1/60 s
         { wchar_t b[16]; GetPrivateProfileStringW(L"Fps120", L"CameraSpeed", L"1.0", b, 16, GamePath(L"NiohStutterFix.ini").c_str()); const double v = _wtof(b); nioh1fix::runtime::gCameraSpeed = (v >= 0.25 && v <= 3) ? (float)v : 1.0f; }
-        { wchar_t b[16]; GetPrivateProfileStringW(L"Fps120", L"RefMul", L"2", b, 16, GamePath(L"NiohStutterFix.ini").c_str()); double v = _wtof(b); nioh1fix::runtime::gRefMul = (v >= 0.5 && v <= 8) ? v : 2.0; }
-        nioh1fix::runtime::gInputHz = std::clamp(g_cfg.inputHz, 30, 240);
-        // fps solto (FpsCap=0) ou outro alvo: o intervalo do frame nao e arredondado para 120 e o controle
-        // e lido em todo passo (1 passo por frame), para nenhum botao ser descartado acima de 120 fps
+        { wchar_t b[16]; GetPrivateProfileStringW(L"Fps120", L"RefMul", L"2", b, 16, GamePath(L"NiohStutterFix.ini").c_str()); double v = _wtof(b); nioh1fix::runtime::gRefMul = (g_cfg.testKeys && v >= 0.5 && v <= 8) ? v : 2.0; }
+        if (g_cfg.iniSpeed) Log("Velocidade: o .ini tinha TickLock, SpeedCorrection, SpeedMode ou ClothMask alterados -> usando os valores corretos");
+        // fps solto (FpsCap=0) ou outro alvo: o intervalo do frame nao e arredondado para 120
         if (g_cfg.capAuto) { const double hz = MonitorHz(nullptr, false);   /* dentro do DllMain: so a consulta simples */ if (const int c = AutoCapFor(hz)) g_cfg.fpsCap = c; Log("FpsCap automatico: monitor %.2f Hz -> %d fps (%d%% abaixo)", hz, g_cfg.fpsCap, g_cfg.capBelow); StartAutoCap(); }
-        if (g_cfg.fpsCap == 0) { nioh1fix::runtime::gStableTargetFps = 0; nioh1fix::runtime::gInputHz = 1000; }
-        else if (g_cfg.fpsCap > 0) { nioh1fix::runtime::gStableTargetFps = g_cfg.fpsCap; nioh1fix::runtime::gInputHz = std::max(nioh1fix::runtime::gInputHz, g_cfg.fpsCap); }
-        Log("Controle: lido a %d Hz; fps %s", nioh1fix::runtime::gInputHz, g_cfg.fpsCap == 0 ? "solto" : "travado");
+        if (g_cfg.fpsCap == 0) nioh1fix::runtime::gStableTargetFps = 0;
+        else if (g_cfg.fpsCap > 0) nioh1fix::runtime::gStableTargetFps = g_cfg.fpsCap;
+        Log("Controle: lido em todo passo, repeticao dos menus a 60 Hz; fps %s", g_cfg.fpsCap == 0 ? "solto" : "travado");
         nioh1fix::runtime::gLogEnabled = g_cfg.log != 0;
         nioh1fix::runtime::Start(g_self);
         Log("Fps120: logica de tempo do Nioh1Fix iniciada (SpeedCorrection %.3f, PresentFlags %d); log dela em Nioh1Fix.log",

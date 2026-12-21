@@ -91,12 +91,10 @@ Cada tecla grava a escolha no arquivo ini.
 
 | Tecla | Função |
 |---|---|
-| F5 | Trava de lógica: 2 bips = ligada (recomendado), 1 bip = desligada |
 | F7 | Motion blur: 1 bip = original, 2 = metade, 3 = desligado |
-| F9 | Correção manual de velocidade. O padrão é `SpeedCorrection=auto`, então não deve ser necessária |
 | F10 | Roupa: 2 bips = em todo frame (recomendado) |
 
-F8 e F11 são para testes. Se apertar uma delas sem querer, restaure o `NiohStutterFix.ini` original.
+Desde a v1.5.2, F5, F8, F9 e F11 não fazem nada no jogo normal. Elas mudavam a velocidade do jogo se apertadas sem querer.
 
 ## Outros mods
 

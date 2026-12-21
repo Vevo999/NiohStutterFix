@@ -91,7 +91,6 @@ extern double gSpeedCorrection;
 extern UINT gPresentFlags;
 extern bool gStableInterval;
 extern int gStableTargetFps;   // NiohStutterFix: alvo do limitador (0 = fps solto)
-extern int gInputHz;
 extern void* volatile gActionModule;
 extern int gSpeedMode;
 extern double gRefMul;

@@ -91,12 +91,10 @@ Each key saves its choice to the ini file.
 
 | Key | Function |
 |---|---|
-| F5 | Logic lock: 2 beeps = on (recommended), 1 beep = off |
 | F7 | Motion blur: 1 beep = original, 2 = half, 3 = off |
-| F9 | Manual speed correction. The default is `SpeedCorrection=auto`, so you shouldn't need it |
 | F10 | Cloth: 2 beeps = every frame (recommended) |
 
-F8 and F11 are for testing. If you press one by accident, restore the original `NiohStutterFix.ini`.
+Since v1.5.2, F5, F8, F9 and F11 do nothing during normal play. They changed the game speed if pressed by accident.
 
 ## Other mods
 
@@ -174,12 +172,10 @@ Cada tecla grava a escolha no arquivo ini.
 
 | Tecla | Função |
 |---|---|
-| F5 | Trava de lógica: 2 bips = ligada (recomendado), 1 bip = desligada |
 | F7 | Motion blur: 1 bip = original, 2 = metade, 3 = desligado |
-| F9 | Correção manual de velocidade. O padrão é `SpeedCorrection=auto`, então não deve ser necessária |
 | F10 | Roupa: 2 bips = em todo frame (recomendado) |
 
-F8 e F11 são para testes. Se apertar uma delas sem querer, restaure o `NiohStutterFix.ini` original.
+Desde a v1.5.2, F5, F8, F9 e F11 não fazem nada no jogo normal. Elas mudavam a velocidade do jogo se apertadas sem querer.
 
 ### Outros mods
 

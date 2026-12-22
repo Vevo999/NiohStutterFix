@@ -121,6 +121,7 @@ struct Config {
     int clothMaxHz = 0;
     int pace = 0;
     int worldTime = 0;
+    int scripts60 = 2;         // [Fps120] Scripts60: 0 = original, 1 = como na v1.5.2, 2 = fase em todo passo com relogio a 60/s
     int camFix = 0;
     int clothStep = 1;
     int maxFrameLatency = 1;   // frames que a CPU pode ficar a frente da GPU (padrao do Windows: 3)
@@ -245,6 +246,7 @@ static void LoadConfig() {
     g_cfg.pace = I(L"Limiter", L"Pace", 0);
     g_cfg.worldTime = I(L"Fps120", L"WorldTime", 1);   // 1 tambem quando o .ini e de uma versao antiga, sem esta linha
     g_cfg.camFix = I(L"Fps120", L"CamFix", g_cfg.worldTime);
+    g_cfg.scripts60 = std::clamp(I(L"Fps120", L"Scripts60", 2), 0, 2);
     g_cfg.clothStep = I(L"Fps120", L"ClothStep", 1);
     g_cfg.travCap = std::clamp(I(L"Fps120", L"TraversalCap", 0), 0, 1000);
     g_cfg.travHoldMs = std::clamp(I(L"Fps120", L"TraversalHoldMs", 2000), 100, 10000);
@@ -2633,9 +2635,41 @@ static void UpdateScriptTicks() {
     acc += std::clamp((double)rt::ReadTimingScale() * rt::gCameraMul, 0.0, 4.0);
     const LONG n = (LONG)(acc + 1e-4); acc -= n; g_scriptTicks = n;
 }
-static bool h_MissionTick(void* s) { s_scMission++; bool r = true; for (LONG i = g_scriptTicks; i > 0; i--) { s_scMissionRun++; r = g_missionTick(s); } return r; }
-static bool h_ObjectTick(void* s) { s_scObject++; bool r = true; for (LONG i = g_scriptTicks; i > 0 && r; i--) { s_scObjectRun++; r = g_objectTick(s); } return r; }
-static void h_ObjectMove(void* m, float frames) { for (LONG i = g_scriptTicks; i > 0; i--) g_objectMove(m, frames); }
+// Roteiro da fase: roda em TODO passo, como no jogo original, para nao perder avisos que duram um passo so (ex.: o jogador
+// renasceu -> tirar o cinza da morte e voltar o HUD). Nos passos que nao completam 1/60 s, os relogios dele sao devolvidos
+// ao valor de antes, entao as esperas continuam contando 60 por segundo. Relogios: +0x0C, +0x14, +0x24 e +0x44 de cada sub-roteiro.
+static bool SafeReadU(const void* p, uint32_t* v) { __try { *v = *(const volatile uint32_t*)p; return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; } }
+static void SafeWriteU(void* p, uint32_t v) { __try { *(volatile uint32_t*)p = v; } __except (EXCEPTION_EXECUTE_HANDLER) {} }
+struct ScriptClock { uint8_t* at; uint32_t v; };
+static int CollectSubClocks(uint8_t* s, ScriptClock* out, int max) {
+    int n = 0; __try {
+        uint8_t* head = *(uint8_t**)(s + 0x40); if (!head) return 0;
+        uint8_t* stack[64]; int sp = 0; uint8_t* node = *(uint8_t**)(head + 8);   // raiz
+        for (int guard = 0; guard < 4096 && (sp || (node && !node[0x19])); guard++) {
+            if (node && !node[0x19]) { if (sp == 64) break; stack[sp++] = node; node = *(uint8_t**)node; continue; }
+            node = stack[--sp]; if (n < max) { out[n].at = node + 0x44; out[n].v = *(uint32_t*)(node + 0x44); n++; }
+            node = *(uint8_t**)(node + 0x10);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+    return n;
+}
+static std::atomic<uint64_t> s_scMissionHeld{0};
+static bool h_MissionTick(void* s) {
+    s_scMission++; const LONG ticks = g_scriptTicks;
+    if (!g_cfg.scripts60) { s_scMissionRun++; return g_missionTick(s); }
+    if (g_cfg.scripts60 == 1 || ticks > 0) { bool r = true; for (LONG i = ticks; i > 0; i--) { s_scMissionRun++; r = g_missionTick(s); } return r; }
+    auto* p = (uint8_t*)s; static const int offs[3] = { 0x0C, 0x14, 0x24 }; uint32_t main[3]{}; ScriptClock sub[64]; bool okMain = true;
+    for (int k = 0; k < 3; k++) okMain &= SafeReadU(p + offs[k], &main[k]);
+    const int ns = CollectSubClocks(p, sub, 64);
+    const bool r = g_missionTick(s); s_scMissionRun++; s_scMissionHeld++;
+    if (okMain) for (int k = 0; k < 3; k++) { uint32_t now; if (SafeReadU(p + offs[k], &now) && now == main[k] + 1) SafeWriteU(p + offs[k], main[k]); }
+    if (ns) { ScriptClock cur[64]; const int nc = CollectSubClocks(p, cur, 64);   // so os sub-roteiros que ainda existem e andaram 1
+        for (int i = 0; i < nc; i++) for (int j = 0; j < ns; j++) if (cur[i].at == sub[j].at && cur[i].v == sub[j].v + 1) { SafeWriteU(cur[i].at, sub[j].v); break; } }
+    return r;
+}
+
+static bool h_ObjectTick(void* s) { s_scObject++; if (!g_cfg.scripts60) return g_objectTick(s); bool r = true; for (LONG i = g_scriptTicks; i > 0 && r; i--) { s_scObjectRun++; r = g_objectTick(s); } return r; }
+static void h_ObjectMove(void* m, float frames) { if (!g_cfg.scripts60) { g_objectMove(m, frames); return; } for (LONG i = g_scriptTicks; i > 0; i--) g_objectMove(m, frames); }
 static void PatchScripts(uint8_t* base, uint8_t* mem) {
     if (!g_cfg.fps120 || !g_cfg.worldTime) return;
     struct { uint32_t at, op, to; int stub; } const sites[] = {   // at = instrucao, op = bytes antes do deslocamento
@@ -2653,7 +2687,7 @@ static void PatchScripts(uint8_t* base, uint8_t* mem) {
         uint8_t* p = base + s.at + s.op; DWORD old; if (!VirtualProtect(p, 4, PAGE_EXECUTE_READWRITE, &old)) continue;
         *(int32_t*)p = (int32_t)(mem + s.stub * 16 - (p + 4)); VirtualProtect(p, 4, old, &old); FlushInstructionCache(GetCurrentProcess(), p, 4); n++;
     }
-    Log("Scripts: fases e objetos do cenario a 60 passos por segundo (%d de %d pontos)", n, (int)std::size(sites));
+    Log("Scripts: modo %d (0 = original, 1 = fase e objetos a 60/s, 2 = fase em todo passo com relogio a 60/s) (%d de %d pontos)", g_cfg.scripts60, n, (int)std::size(sites));
 }
 static bool __fastcall h_GameTick(void* obj) {
     UpdateScriptTicks();
@@ -2931,7 +2965,18 @@ static void h_CamSample(uint8_t* cam, int64_t unused, const uint8_t* clip, int t
     g_camSample(cam, unused, clip, track, (k + 1 + 4e-4f) / fps); CamGet(cam, b);
     float turn, move; CamDiff(a, b, turn, move);
     const float zoom = std::fabs(b.p148 - a.p148), zoomMax = std::max(std::fabs(a.p148), std::fabs(b.p148));
-    const bool cut = turn > 10.0f || move > 0.35f || zoom > 0.15f * zoomMax;
+    bool cut = turn > 10.0f || move > 0.35f || zoom > 0.15f * zoomMax;
+    // Corte de verdade = um salto muito maior que o movimento das poses vizinhas. Camera que so anda rapido (a da morte gira perto
+    // do corpo) tem passos parecidos dos dois lados: antes era tratada como corte e andava aos saltos de 60 por segundo (tremia).
+    if (cut) {
+        auto size = [](const CamPose& p, const CamPose& q) { float t, m; CamDiff(p, q, t, m); const float zm = std::max(std::fabs(p.p148), std::fabs(q.p148));
+            return std::max({ t / 10.0f, m / 0.35f, zm > 0 ? std::fabs(q.p148 - p.p148) / (0.15f * zm) : 0.0f }); };
+        const float self = std::max(size(a, b), 1e-4f); float nb = 0; CamPose o;
+        if (k >= 1) { g_camSample(cam, unused, clip, track, (k - 1 + 4e-4f) / fps); CamGet(cam, o); nb = std::max(nb, size(o, a)); }
+        if (k + 2 <= end) { g_camSample(cam, unused, clip, track, (k + 2 + 4e-4f) / fps); CamGet(cam, o); nb = std::max(nb, size(b, o)); }
+        if (nb > 0.4f * self) cut = false;
+        g_camSample(cam, unused, clip, track, (k + 1 + 4e-4f) / fps);   // o resto da camera fica como antes (pose seguinte)
+    }
     CamPose r = a;
     if (!cut) {
         for (int i = 0; i < 4; i++) { r.eye[i] += (b.eye[i] - a.eye[i]) * f; r.at[i] += (b.at[i] - a.at[i]) * f; }
@@ -3007,7 +3052,7 @@ static void PatchFilterFade(uint8_t* base) {
 }
 static bool SafeRead(uint64_t at, void* out, size_t n) { __try { memcpy(out, (const void*)at, n); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; } }
 static void WorldStats() {
-    if (const uint64_t m = s_scMission.exchange(0), o = s_scObject.exchange(0), mr = s_scMissionRun.exchange(0), r = s_scObjectRun.exchange(0); m || o) Log("  Scripts: fase %llu passos do jogo -> %llu executados; objetos %llu -> %llu", m, mr, o, r);
+    if (const uint64_t m = s_scMission.exchange(0), o = s_scObject.exchange(0), mr = s_scMissionRun.exchange(0), r = s_scObjectRun.exchange(0); m || o) Log("  Scripts: fase %llu passos do jogo -> %llu executados (%llu com relogio parado); objetos %llu -> %llu", m, mr, s_scMissionHeld.exchange(0), o, r);
     if (!g_world || !g_worldSeen) return;
     auto* slots = (volatile float*)nioh1fix::runtime::g.timingData; float dt = 0, grass[4] = {}, ui[6] = {}; uint64_t ctx = 0;
     if (g_worldSeen[0] && SafeRead(g_worldSeen[0] + 0x50, &ctx, 8) && ctx) { SafeRead(ctx + 0x18322C, &dt, 4); SafeRead(ctx + 0x182EC0 + 0x2C, grass, 16); }
@@ -4143,7 +4188,7 @@ static void Init() {    QueryPerformanceFrequency(&g_qpf);
         if (g_log) setvbuf(g_log, nullptr, _IOFBF, 64 * 1024);
     }
     if (g_log) if (HANDLE h = CreateThread(nullptr, 0, [](LPVOID) -> DWORD { for (;;) { Sleep(2000); LogFlush(); } }, nullptr, 0, nullptr)) CloseHandle(h);   // se o PC travar, o log mostra ate onde foi
-    Log("NiohStutterFix v1.5.2 carregado. Pasta: %ls", g_gameDir);
+    Log("NiohStutterFix v1.5.3 carregado. Pasta: %ls", g_gameDir);
     SYSTEM_INFO si; GetSystemInfo(&si);
     DWORD_PTR pm = 0, sm = 0; GetProcessAffinityMask(GetCurrentProcess(), &pm, &sm);
     MEMORYSTATUSEX ms{ sizeof(ms) }; GlobalMemoryStatusEx(&ms);

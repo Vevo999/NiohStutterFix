@@ -95,6 +95,7 @@ struct Config {
     int blockD3DMods = 1;      // [General] BlockD3DMods: ignora e desativa d3d11/dxgi/d3d12/d3d9 de outros programas na pasta do jogo
     int loadPlugins = 1;         // [General] LoadPlugins: carrega *.asi e DLLMods\\*.dll de outros mods
     int poolAuto = 1;            // [D3D] PoolAutoSize: tamanho dos pools pela VRAM
+    int residentTouch = 1;
     int poolWarm = 1;            // [D3D] PoolWarm: pre-cria os recursos que o jogo usou nas sessoes anteriores        // [D3D] ParallelCopy: copia de texturas grandes em varias threads     // [D3D] PoolNoOverwrite: 1o Map de buffer reaproveitado sem renomear memoria
     int bufferPoolQuarantine = 6;// frames antes de reutilizar um buffer solto
     int bufferPoolDefault = 1; // tambem reaproveita buffers DEFAULT criados sem dados (VB/IB que recebem copia do staging)
@@ -111,7 +112,7 @@ struct Config {
     int capBelow = 5;
     int travCap = 0, travHoldMs = 2000;   // traversal cap: fps menor durante o carregamento de area (0 = desligado)
     int clothMask = 7;
-    int tickSmooth = 1;
+    int tickSmooth = 1; int hitchHide = 1; double hitchRatio = 1.5, hitchMaxMs = 60;
     int tickLock = 1;
     int tickLead = 1;
     float lodBias = 0.0f; int aniso = 0; float cullScale = 1.0f;   // [Quality] CullDistanceScale   // [Quality] TextureLodBias / Anisotropic   // [Fps120] TickLead: frames que a logica pode adiantar
@@ -125,7 +126,7 @@ struct Config {
     bool holdInteract = true;  // [Fps120] HoldInteract: guarda o aviso de interacao (santuario) ate o proximo 1/60 s do roteiro do objeto
     int camFix = 0;
     int clothStep = 1;
-    int maxFrameLatency = 1;   // frames que a CPU pode ficar a frente da GPU (padrao do Windows: 3)
+    int maxFrameLatency = 1; int travQueue = 3, travQueueFrames = 120;   // frames que a CPU pode ficar a frente da GPU (padrao do Windows: 3)
     int lowLatency = 1;        // [Latency] LowLatency: limitador estilo Reflex (espera antes da logica/leitura do controle, nao depois do Present)
     int clothProbe = 0;
     int stagingPool = 1;
@@ -226,6 +227,7 @@ static void LoadConfig() {
     g_cfg.copyMinKB              = std::clamp(I(L"D3D", L"CopyMinKB", 256), 16, 65536);
     g_cfg.copyThreads            = std::clamp(I(L"D3D", L"CopyThreads", 8), 2, 32);
     g_cfg.poolWarm               = I(L"D3D", L"PoolWarm", 1);
+    g_cfg.residentTouch = I(L"D3D", L"ResidentTouch", 1);
     g_cfg.poolAuto               = I(L"D3D", L"PoolAutoSize", 1);
     g_cfg.loadPlugins            = I(L"General", L"LoadPlugins", 1);
     g_cfg.blockD3DMods           = I(L"General", L"BlockD3DMods", 1);
@@ -255,6 +257,9 @@ static void LoadConfig() {
     g_cfg.clothMask = I(L"Fps120", L"ClothMask", 7);
     g_cfg.clothMaxHz = I(L"Fps120", L"ClothMaxHz", 0); if (g_cfg.clothMaxHz) g_cfg.clothMaxHz = std::clamp(g_cfg.clothMaxHz, 60, 1000);
     g_cfg.tickSmooth = I(L"Fps120", L"TickSmooth", 1);
+    g_cfg.hitchHide = I(L"Fps120", L"HitchHide", 1);
+    { wchar_t b[16]; GetPrivateProfileStringW(L"Fps120", L"HitchHideRatio", L"1.5", b, 16, ini.c_str()); const double v = _wtof(b); g_cfg.hitchRatio = (v >= 1.2 && v <= 5) ? v : 1.5; }
+    g_cfg.hitchMaxMs = std::clamp(I(L"Fps120", L"HitchHideMaxMs", 60), 10, 500);
     g_cfg.flipModel = I(L"Display", L"FlipModel", 1);
     { wchar_t b[16]; GetPrivateProfileStringW(L"Display", L"NoVSync", L"auto", b, 16, ini.c_str()); g_cfg.noVsync = _wcsicmp(b, L"auto") == 0 ? 2 : _wtoi(b); }
     g_cfg.tickLock = std::clamp(I(L"Fps120", L"TickLock", 1), 0, 4);
@@ -269,6 +274,7 @@ static void LoadConfig() {
     { wchar_t b[32]; GetPrivateProfileStringW(L"Fps120", L"MotionBlurScale", L"0", b, 32, ini.c_str()); double v = _wtof(b); g_cfg.mbScale = (float)std::clamp(v, 0.0, 2.0); }
     { wchar_t cb[32]; GetPrivateProfileStringW(L"Fps120", L"ClothScale", L"1", cb, 32, ini.c_str()); double v = _wtof(cb); g_cfg.clothScale = (v == 0.0 || v == -1.0 || (v >= 0.25 && v <= 4.0)) ? v : 1.0; }
     g_cfg.maxFrameLatency = I(L"Latency", L"MaxFrameLatency", g_cfg.maxFrameLatency);
+    g_cfg.travQueue = std::clamp(I(L"Latency", L"TraversalQueue", 3), 0, 8); g_cfg.travQueueFrames = std::clamp(I(L"Latency", L"TraversalQueueFrames", 120), 10, 2000);
     g_cfg.lowLatency = I(L"Latency", L"LowLatency", g_cfg.lowLatency);
     g_cfg.clothProbe = I(L"Debug", L"ClothProbe", 0);
     g_cfg.texturePool = I(L"D3D", L"TexturePool", g_cfg.texturePool);
@@ -1505,6 +1511,31 @@ static void PrepStep(ID3D11DeviceContext* ctx) {
     }
     static bool said = false; if (g_prep.empty() && !said) { said = true; Log("Memoria de envio preparada: %.0f MB", s_prepB.load() / 1048576.0); }
 }
+// ResidentTouch: o pool pre-cria texturas e buffers que a placa nunca usou. O driver so prepara a memoria deles na 1a vez
+// que um comando os usa, e isso acontecia no meio do jogo (Present preso ~16 ms na 1a passagem da escada). Aqui cada recurso
+// e LIDO uma vez pela placa (copia de um pedacinho dele para um rascunho nosso), ainda na abertura. Nada e escrito nele.
+static std::atomic<uint64_t> s_touchN{0}, s_touchUs{0};
+static bool IsBcFmt(UINT f) { return (f >= 70 && f <= 84) || (f >= 94 && f <= 99); }
+static void ResidentTouch(ID3D11DeviceContext* ctx, const WarmItem& w) {
+    if (!g_cfg.residentTouch || !ctx || !w.r) return;
+    static std::map<uint64_t, ID3D11Resource*> scratch; static ID3D11Buffer* sb = nullptr;
+    const int64_t t0 = Qpc(); ID3D11Device* d = nullptr; ctx->GetDevice(&d); if (!d) return;
+    if (w.tex) {
+        const TexKey& k = w.tk;
+        if ((k.usage != (UINT)D3D11_USAGE_DEFAULT && k.usage != (UINT)D3D11_USAGE_STAGING) || k.sc > 1 || (k.bind & D3D11_BIND_DEPTH_STENCIL) || k.arr == 0) { d->Release(); return; }
+        const UINT bw = IsBcFmt(k.fmt) ? 4u : 1u; if (k.w < bw || k.h < bw) { d->Release(); return; }
+        const uint64_t key = (uint64_t)k.fmt | ((uint64_t)(k.misc & D3D11_RESOURCE_MISC_TEXTURECUBE) << 32);
+        auto& sc = scratch[key];
+        if (!sc) { D3D11_TEXTURE2D_DESC td{}; td.Width = bw; td.Height = bw; td.MipLevels = 1; td.ArraySize = 1; td.Format = (DXGI_FORMAT)k.fmt; td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT;
+                   ID3D11Texture2D* t = nullptr; if (SUCCEEDED(d->CreateTexture2D(&td, nullptr, &t))) sc = t; }
+        if (sc) { D3D11_BOX b{ 0, 0, 0, bw, bw, 1 }; ctx->CopySubresourceRegion(sc, 0, 0, 0, 0, w.r, 0, &b); s_touchN++; }
+    } else if ((w.bk.usage == (UINT)D3D11_USAGE_DEFAULT || w.bk.usage == (UINT)D3D11_USAGE_STAGING) && w.bk.misc == 0 && w.bk.bytes >= 16) {
+        if (!sb) { D3D11_BUFFER_DESC bd{}; bd.ByteWidth = 256; bd.Usage = D3D11_USAGE_DEFAULT; bd.BindFlags = D3D11_BIND_VERTEX_BUFFER; d->CreateBuffer(&bd, nullptr, &sb); }
+        if (sb) { D3D11_BOX b{ 0, 0, 0, 16, 1, 1 }; ctx->CopySubresourceRegion(sb, 0, 0, 0, 0, w.r, 0, &b); s_touchN++; }
+    }
+    d->Release(); s_touchUs += QpcToUs(Qpc() - t0);
+    static uint64_t logged = 0; if (s_touchN - logged >= 2000) { logged = s_touchN; Log("ResidentTouch: %llu recursos lidos pela placa (%.1f ms de CPU)", (unsigned long long)logged, s_touchUs / 1000.0); }
+}
 static void WarmDrain(ID3D11DeviceContext* ctx) {
     if (!g_cfg.poolWarm) return;
     PrepStep(ctx);    std::vector<WarmItem> take;
@@ -1513,6 +1544,7 @@ static void WarmDrain(ID3D11DeviceContext* ctx) {
     take.assign(g_warmPending.end() - n, g_warmPending.end()); g_warmPending.resize(g_warmPending.size() - n);
     ReleaseSRWLockExclusive(&g_warmLock);
     for (auto& w : take) {
+        ResidentTouch(ctx, w);
         if (ctx && ((w.stg && g_cfg.warmMemory) || (!w.stg && !w.tex && w.bk.usage == 3u))) { g_prep.push_back(w); continue; }
         if (w.stg) {
             TexKey sk = w.tk; g_stgTex[sk].push_back({ (ID3D11Texture2D*)w.r, 0 }); g_stgBytes += TexBytes(sk);
@@ -3698,6 +3730,15 @@ static void FrameTick() {
     for (int i = 0; i < OP_COUNT; i++) { g_fo.us[i] = opUs[i]; g_fo.n[i] = opCnt[i]; }
     memcpy(g_topPrev, g_top, sizeof(g_top)); g_topPrevN = g_topN; g_topN = 0; memset(g_top, 0, sizeof(g_top));
     g_gcN = s_gcN.exchange(0); g_gcB = s_gcB.exchange(0); g_gcUs = s_gcUs.exchange(0);
+    // TraversalQueue: quando o jogo manda um bloco grande (copia > 48 MB ou 64+ texturas novas), a fila da GPU sobe
+    // por alguns quadros, para a parada do driver no Present nao segurar a tela; depois volta ao normal
+    if (g_cfg.travQueue > 0 && g_dxgiDev) {
+        static int hold = 0;
+        if (g_gcB > (48ull << 20) || tx >= 64) {
+            if (!hold) { g_dxgiDev->SetMaximumFrameLatency((UINT)g_cfg.travQueue); Log("TraversalQueue: fila %d (copia %.1f MB, %llu texturas)", g_cfg.travQueue, g_gcB / 1048576.0, (unsigned long long)tx); }
+            hold = g_cfg.travQueueFrames;
+        } else if (hold && --hold == 0) { g_dxgiDev->SetMaximumFrameLatency((UINT)(g_cfg.maxFrameLatency > 0 ? g_cfg.maxFrameLatency : 3)); Log("TraversalQueue: fila de volta a %d", g_cfg.maxFrameLatency); }
+    }
     g_fo.pres = presUs; g_fo.tex = tx; g_fo.buf = bf; g_fo.srv = sv; g_fo.crUs = rtCrUs; g_fo.stgN = s_stgFrN; g_fo.stgUs = s_stgFrUs; g_fo.stgCpUs = s_stgFrCpUs; g_fo.stgB = s_stgFrBytes;
     g_fo.slow = msN[0] + msN[1] + msN[2]; g_fo.slowUs = msU[0] + msU[1] + msU[2]; g_fo.freeUs = rtDstrUs; g_fo.sl0 = rtS0; g_fo.tickUs = double(QpcToUs(Qpc() - ftIn));
     g_sumMapSlow[0] += msN[0]; g_sumMapSlow[1] += msN[1]; g_sumMapSlow[2] += msN[2];
@@ -4558,7 +4599,7 @@ static void Init() {    QueryPerformanceFrequency(&g_qpf);
         if (g_log) setvbuf(g_log, nullptr, _IOFBF, 64 * 1024);
     }
     if (g_log) if (HANDLE h = CreateThread(nullptr, 0, [](LPVOID) -> DWORD { for (;;) { Sleep(2000); LogFlush(); } }, nullptr, 0, nullptr)) CloseHandle(h);   // se o PC travar, o log mostra ate onde foi
-    Log("NiohStutterFix v1.5.4 carregado. Pasta: %ls", g_gameDir);
+    Log("NiohStutterFix v1.5.5 carregado. Pasta: %ls", g_gameDir);
     SYSTEM_INFO si; GetSystemInfo(&si);
     DWORD_PTR pm = 0, sm = 0; GetProcessAffinityMask(GetCurrentProcess(), &pm, &sm);
     MEMORYSTATUSEX ms{ sizeof(ms) }; GlobalMemoryStatusEx(&ms);
@@ -4599,6 +4640,8 @@ static void Init() {    QueryPerformanceFrequency(&g_qpf);
         nioh1fix::runtime::gPresentFlags = (UINT)g_cfg.fps120PresentFlags;
         nioh1fix::runtime::gSpeedMode = std::clamp(g_cfg.speedMode, 0, 2);
         nioh1fix::runtime::gTickSmooth = g_cfg.tickSmooth;
+        nioh1fix::runtime::gHitchHide = g_cfg.hitchHide; nioh1fix::runtime::gHitchHideRatio = g_cfg.hitchRatio; nioh1fix::runtime::gHitchHideMaxMs = g_cfg.hitchMaxMs; nioh1fix::runtime::gHitchHideLog = g_cfg.log != 0;
+        Log("HitchHide=%d (quadro isolado > %.2fx o normal e < %d ms nao vira passo grande)", g_cfg.hitchHide, g_cfg.hitchRatio, (int)g_cfg.hitchMaxMs);
         nioh1fix::runtime::gCameraMul = 0.5f;   // a escala do Nioh1Fix vale 2 por passo de 1/60 s
         { wchar_t b[16]; GetPrivateProfileStringW(L"Fps120", L"CameraSpeed", L"1.0", b, 16, GamePath(L"NiohStutterFix.ini").c_str()); const double v = _wtof(b); nioh1fix::runtime::gCameraSpeed = (v >= 0.25 && v <= 3) ? (float)v : 1.0f; }
         { wchar_t b[16]; GetPrivateProfileStringW(L"Fps120", L"RefMul", L"2", b, 16, GamePath(L"NiohStutterFix.ini").c_str()); double v = _wtof(b); nioh1fix::runtime::gRefMul = (g_cfg.testKeys && v >= 0.5 && v <= 8) ? v : 2.0; }

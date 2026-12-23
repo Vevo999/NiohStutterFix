@@ -14,6 +14,8 @@ UINT gPresentFlags = 0;
 bool gStableInterval = true;
 int gStableTargetFps = kInternalTargetFps;
 int gTickSmooth = 1;   // compensa a alternancia de 2/3 passos de logica por frame
+int gHitchHide = 0; double gHitchHideRatio = 1.5, gHitchHideMaxMs = 60.0; bool gHitchHideLog = false;
+volatile LONG gHitchHidden = 0; double gHitchLostMs = 0;
 int gSpeedMode = 0;
 double gRefMul = 2.0;   // fps de referencia = fps medido x gRefMul (original 2)   // onde aplicar o SpeedCorrection: 0 = animacao e jogabilidade, 1 = so jogabilidade (fps de referencia), 2 = so animacao   // taxa de leitura do controle (original do Nioh1Fix: 60)
 std::uint8_t* volatile gProfileTable = nullptr;   // intervalo fixo quando o frame esta no alvo           // original: 0x8 (DXGI_PRESENT_DO_NOT_WAIT)
@@ -171,6 +173,35 @@ HRESULT AggressivePresent(void* renderer, const std::uint8_t* config) {
             if (livre > 0 && ticks > livre * 0.8 && ticks < livre * 1.2) { livre += (double(ticks) - livre) * 0.1; ticks = LONG64(livre + 0.5); }
             else livre = double(ticks);
         } else livre = 0;
+        // NiohStutterFix (HitchHide): um quadro isolado muito mais longo que os vizinhos (o jogo parou copiando
+        // dados) nao vira um passo grande do jogo. Antes, o tempo parado era somado nos quadros seguintes e a camera
+        // e o personagem davam um tranco depois da parada. Agora o jogo so perde esses ms e o movimento segue no mesmo
+        // ritmo. Queda de fps de verdade (3 ou mais quadros lentos seguidos) continua usando o tempo medido.
+        if (gHitchHide && g.frequency.QuadPart > 0 && !IsThirtyFpsProfile()) {
+            static double normal = 0; static int seguidos = 0; static int curtos = 0;
+            const double freq = double(g.frequency.QuadPart), maxT = freq * gHitchHideMaxMs / 1000.0;
+            // referencia = media dos quadros normais, nunca menor que o intervalo da trava de fps
+            const double ref = (std::max)(normal, gStableTargetFps > 0 ? freq / gStableTargetFps : 0.0);
+            if (ref > 0 && double(ticks) > ref * gHitchHideRatio && double(ticks) < maxT && seguidos < 2) {
+                ++seguidos;
+                InterlockedIncrement(&gHitchHidden);
+                gHitchLostMs += (double(ticks) - ref) * 1000.0 / freq;
+                if (gHitchHideLog) {
+                    std::ostringstream o; o.setf(std::ios::fixed); o.precision(2);
+                    o << "HitchHide: quadro de " << double(ticks) * 1000.0 / freq << " ms virou passo de "
+                      << ref * 1000.0 / freq << " ms (total " << gHitchHidden << ", " << gHitchLostMs << " ms)";
+                    Log(o.str());
+                }
+                ticks = LONG64(ref + 0.5);
+            } else {
+                // quadros curtos (o limitador recuperando) nao entram na media; o 3o lento seguido vira o novo normal
+                if (double(ticks) < maxT && (normal <= 0 || double(ticks) > ref * 0.5))
+                    normal = (normal <= 0 || seguidos >= 2) ? double(ticks) : normal + (double(ticks) - normal) * 0.1;
+                // 3 quadros curtos seguidos = o fps subiu de verdade (ex.: saiu do video de 30 fps)
+                if (normal > 0 && double(ticks) <= ref * 0.5) { if (++curtos >= 3) normal = double(ticks); } else curtos = 0;
+                seguidos = 0;
+            }
+        }
         InterlockedExchange64(&g.lastPresentInterval, ticks);
         if (g.frequency.QuadPart > 0)
             PublishTimingScale(UpdateTimingScale(g.timing,

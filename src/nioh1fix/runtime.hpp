@@ -99,6 +99,8 @@ extern volatile LONG gTicks60;     // quantos 1/60 s passaram neste quadro
 extern float gCameraMul, gCameraSpeed;   // NiohStutterFix: passo da camera em relacao a 60 fps e ajuste do jogador
 extern bool gLogEnabled;   // false: nao cria o Nioh1Fix.log
 extern int gTickSmooth;
+extern int gHitchHide; extern double gHitchHideRatio, gHitchHideMaxMs; extern bool gHitchHideLog;
+extern volatile LONG gHitchHidden; extern double gHitchLostMs;
 extern std::uint8_t* volatile gProfileTable;
 void Start(HMODULE module);
 

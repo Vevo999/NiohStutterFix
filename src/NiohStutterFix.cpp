@@ -122,6 +122,7 @@ struct Config {
     int pace = 0;
     int worldTime = 0;
     int scripts60 = 2;         // [Fps120] Scripts60: 0 = original, 1 = como na v1.5.2, 2 = fase em todo passo com relogio a 60/s
+    bool holdInteract = true;  // [Fps120] HoldInteract: guarda o aviso de interacao (santuario) ate o proximo 1/60 s do roteiro do objeto
     int camFix = 0;
     int clothStep = 1;
     int maxFrameLatency = 1;   // frames que a CPU pode ficar a frente da GPU (padrao do Windows: 3)
@@ -247,6 +248,7 @@ static void LoadConfig() {
     g_cfg.worldTime = I(L"Fps120", L"WorldTime", 1);   // 1 tambem quando o .ini e de uma versao antiga, sem esta linha
     g_cfg.camFix = I(L"Fps120", L"CamFix", g_cfg.worldTime);
     g_cfg.scripts60 = std::clamp(I(L"Fps120", L"Scripts60", 2), 0, 2);
+    g_cfg.holdInteract = I(L"Fps120", L"HoldInteract", 1) != 0;
     g_cfg.clothStep = I(L"Fps120", L"ClothStep", 1);
     g_cfg.travCap = std::clamp(I(L"Fps120", L"TraversalCap", 0), 0, 1000);
     g_cfg.travHoldMs = std::clamp(I(L"Fps120", L"TraversalHoldMs", 2000), 100, 10000);
@@ -2668,7 +2670,39 @@ static bool h_MissionTick(void* s) {
     return r;
 }
 
-static bool h_ObjectTick(void* s) { s_scObject++; if (!g_cfg.scripts60) return g_objectTick(s); bool r = true; for (LONG i = g_scriptTicks; i > 0 && r; i--) { s_scObjectRun++; r = g_objectTick(s); } return r; }
+// Interacao (santuario, porta): o objeto (dono do roteiro = [roteiro+0x28], com [dono+0x78] == roteiro) tem areas de
+// interacao em [dono+0x98] (0x120 bytes cada) e a area que ele espera em [dono+0x30C]. Quando o jogador interage, o byte +0x2A
+// da area fica ligado por um passo so; o roteiro pergunta por ele (Interaction::IsInteraction). Com o roteiro a 60/s, a
+// 228 fps esse passo era perdido 3 vezes em 4 e o santuario nao abria o menu. Aqui o aviso fica guardado ate o proximo
+// 1/60 s do roteiro, que o ve ligado uma vez, como no jogo original. Nada roda a mais.
+static LONG s_scInteract = 0;
+// 4 areas por objeto (o bloco tem 0x4D0 bytes: 0x20 de cabecalho + 4 x 0x120). Guarda quais areas ligaram fora do 1/60 s.
+struct HeldArea { void* s; uint8_t mask; };
+static HeldArea g_heldArea[64]; static int g_heldAreas = 0; static LONG s_areaSeen = 0;
+static uint8_t* AreaBase(void* s) {
+    __try { uint8_t* x = *(uint8_t**)((uint8_t*)s + 0x28); if (!x || *(void**)(x + 0x78) != s) return nullptr; return *(uint8_t**)(x + 0x98); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return nullptr; }
+}
+static uint8_t AreaMask(uint8_t* a) { uint8_t m = 0; __try { for (int i = 0; i < 4; i++) if (a[0x20 + i * 0x120 + 0x0A]) m |= 1 << i; } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; } return m; }
+static bool h_ObjectTick(void* s) { s_scObject++; if (!g_cfg.scripts60) return g_objectTick(s);
+    if (g_cfg.holdInteract) {
+        uint8_t* a = AreaBase(s); const uint8_t now = a ? AreaMask(a) : 0; int at = -1;
+        if (now) InterlockedIncrement(&s_areaSeen);
+        for (int i = 0; i < g_heldAreas; i++) if (g_heldArea[i].s == s) { at = i; break; }
+        if (g_scriptTicks == 0) {
+            if (now) { if (at < 0 && g_heldAreas < 64) g_heldArea[g_heldAreas++] = { s, now }; else if (at >= 0) g_heldArea[at].mask |= now; }
+            return true;
+        }
+        if (at >= 0) {
+            const uint8_t add = g_heldArea[at].mask & ~now; g_heldArea[at] = g_heldArea[--g_heldAreas];
+            if (a && add) { InterlockedIncrement(&s_scInteract);
+                for (int i = 0; i < 4; i++) if (add & (1 << i)) a[0x20 + i * 0x120 + 0x0A] = 1;
+                bool r = true; for (LONG i = g_scriptTicks; i > 0 && r; i--) { s_scObjectRun++; r = g_objectTick(s); }
+                for (int i = 0; i < 4; i++) if ((add & (1 << i)) && a[0x20 + i * 0x120 + 0x0A] == 1) a[0x20 + i * 0x120 + 0x0A] = 0;
+                return r; }
+        }
+    }
+    bool r = true; for (LONG i = g_scriptTicks; i > 0 && r; i--) { s_scObjectRun++; r = g_objectTick(s); } return r; }
 static void h_ObjectMove(void* m, float frames) { if (!g_cfg.scripts60) { g_objectMove(m, frames); return; } for (LONG i = g_scriptTicks; i > 0; i--) g_objectMove(m, frames); }
 static void PatchScripts(uint8_t* base, uint8_t* mem) {
     if (!g_cfg.fps120 || !g_cfg.worldTime) return;
@@ -2924,6 +2958,339 @@ static void PatchPose(uint8_t* base, uint8_t* mem) {
     }
     Log("Pose: rotacao entre quadros corrigida (%d de 2 pontos)", ok);
 }
+// [Debug] AnimCamLog=1 (so com Log=1): registra a camera das execucoes a cada passo (olho, alvo e distancia), para achar
+// onde ela sai do angulo perto de parede. AnimationCameraMode::Update = vtable nioh+0x11EE1D0, slot 4 (nioh+0x84BED0).
+typedef uint64_t(__fastcall* AnimCamUpdate_t)(void*, uint8_t*, float, void*);
+static AnimCamUpdate_t g_animCamUpdate = nullptr, g_gameCamUpd2 = nullptr;
+// Camera dos golpes em par: quando o jogo desfaz o teleporte e empurra os personagens, ele leva a camera junto
+// (nioh+0x9175C0/0x9175E0 -> 0x84DCF0/0x84DD50), mas so se a camera do golpe ja estiver no topo (tipo 3). Com o fps alto o
+// empurrao chega no quadro antes dela entrar e se perde: a camera fica no lugar do golpe, metros longe deles.
+// [Fps120] CamFollowPush=1: o empurrao perdido fica guardado e entra no primeiro quadro da camera do golpe.
+static bool g_camPushFix = false; static float g_pendE[4], g_pendF[4]; static bool g_pendOn = false; static ULONGLONG g_pendT = 0;
+static uint8_t* g_camBase = nullptr; static LONG s_camPend = 0; static float g_pushAcc[4]; static bool g_pushOn = false; static LONG s_camPushOwner = 0;
+typedef void(__fastcall* ModeShift_t)(void*, const float*);
+static ULONGLONG g_acamLast = 0; static uint64_t g_acamStartFrame = 0; static bool g_acamOn = false;
+static void CamLine(const char* tag, void* self, uint8_t* cam, float dt, const float* e0, bool anim);
+// registro com memoria: fora das cenas guarda as ultimas linhas e, quando uma execucao comeca, grava o que veio antes
+static bool g_acamDbg = false; static char g_camRing[4096][168]; static ULONGLONG g_acRingT[4096]; static unsigned g_acRingN = 0;
+static void DLog(const char* fmt, ...) {
+    if (!g_acamDbg) return; char b[168]; va_list a; va_start(a, fmt); _vsnprintf_s(b, sizeof(b), _TRUNCATE, fmt, a); va_end(a);
+    if (GetTickCount64() - g_acamLast < 1500) { Log("%s", b); return; }
+    const unsigned i = g_acRingN++ & 4095; memcpy(g_camRing[i], b, sizeof(b)); g_acRingT[i] = GetTickCount64();
+}
+static void DumpRing() {
+    const ULONGLONG now = GetTickCount64(); const unsigned n = g_acRingN < 4096 ? g_acRingN : 4096;
+    for (unsigned k = g_acRingN - n; k != g_acRingN; k++) { const unsigned i = k & 4095; if (now - g_acRingT[i] < 700) Log("PRE -%llums %s", now - g_acRingT[i], g_camRing[i]); }
+    g_acRingN = 0;
+}
+static uint64_t __fastcall h_GameCamLog(void* self, uint8_t* cam, float dt, void* b) {
+    float e0[4] = {}; __try { memcpy(e0, cam + 0x10, 16); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    const uint64_t r = g_gameCamUpd2(self, cam, dt, b);
+    if (GetTickCount64() - g_acamLast < 4000) CamLine("GCAM", self, cam, dt, e0, false);
+    return r;
+}
+static uint64_t __fastcall h_AnimCamUpdate(void* self, uint8_t* cam, float dt, void* b) {
+    float e0[4] = {}; __try { memcpy(e0, cam + 0x10, 16); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    if (GetTickCount64() - g_acamLast > 1000) { g_acamStartFrame = g_frameNo.load(); if (g_acamDbg) DumpRing(); }
+    if (g_pushOn) { namespace rt = nioh1fix::runtime;
+        const float stp = rt::IsThirtyFpsProfile() ? 2.0f : (float)(rt::ReadTimingScale() * rt::gCameraMul);
+        if ((float)(g_frameNo.load() - g_acamStartFrame) * stp >= 2.0f) { g_pushOn = false;
+            g_pushAcc[1] = 0.0f;   // so na horizontal: a altura do empurrao jogava a camera para baixo, olhando de baixo para cima
+            const float m = sqrtf(g_pushAcc[0] * g_pushAcc[0] + g_pushAcc[1] * g_pushAcc[1] + g_pushAcc[2] * g_pushAcc[2]);
+            if (m > 30.0f) __try { ((ModeShift_t)(g_camBase + 0x84BC20))(self, g_pushAcc);
+                const LONG k = InterlockedIncrement(&s_camPushOwner);
+                if (k <= 50) Log("CamFollowPush: saldo de %.0f cm dos empurroes do comeco levado para a camera (%ld)", m, k);
+            } __except (EXCEPTION_EXECUTE_HANDLER) {}
+            DLog("SHIFT saldo %.2f %.2f %.2f", g_pushAcc[0], g_pushAcc[1], g_pushAcc[2]); } }
+    if (g_pendOn) { g_pendOn = false;
+        if (GetTickCount64() - g_pendT < 150) __try {
+            ((ModeShift_t)(g_camBase + 0x84BC20))(self, g_pendE); ((ModeShift_t)(g_camBase + 0x84BC90))(self, g_pendF);
+            const LONG k = InterlockedIncrement(&s_camPend);
+            if (k <= 50) Log("CamFollowPush: empurrao de %.0f cm aplicado na camera do golpe (%ld)", sqrtf(g_pendF[0]*g_pendF[0]+g_pendF[1]*g_pendF[1]+g_pendF[2]*g_pendF[2]) + sqrtf(g_pendE[0]*g_pendE[0]+g_pendE[1]*g_pendE[1]+g_pendE[2]*g_pendE[2]), k);
+        } __except (EXCEPTION_EXECUTE_HANDLER) {}
+        memset(g_pendE, 0, 16); memset(g_pendF, 0, 16); }
+    const uint64_t r = g_animCamUpdate(self, cam, dt, b); g_acamLast = GetTickCount64();
+    if (g_acamDbg) CamLine("ACAM", self, cam, dt, e0, true);
+    return r;
+}
+static void CamLine(const char* tag, void* self, uint8_t* cam, float dt, const float* e0, bool anim) {
+    static LONG n = 0; static float last[3] = {};
+    __try { const float* e = (const float*)(cam + 0x10); const float* t = (const float*)(cam + 0x20);
+        const float d = sqrtf((e[0]-t[0])*(e[0]-t[0]) + (e[1]-t[1])*(e[1]-t[1]) + (e[2]-t[2])*(e[2]-t[2]));
+        const float j = sqrtf((e[0]-last[0])*(e[0]-last[0]) + (e[1]-last[1])*(e[1]-last[1]) + (e[2]-last[2])*(e[2]-last[2]));
+        if (n < 20000) { n++; Log("%s dt %.4f olho %.1f %.1f %.1f alvo %.1f %.1f %.1f dist %.1f salto %.1f (antes %.1f %.1f %.1f) quadro %.2f zoom %.3f", tag, dt, e[0], e[1], e[2], t[0], t[1], t[2], d, j, e0[0], e0[1], e0[2], anim ? *(const float*)((uint8_t*)self + 0x68) : 0.0f, *(const float*)(cam + 0x148)); }
+        memcpy(last, e, 12); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+typedef void(__fastcall* CamShift_t)(void*, const float*);
+static CamShift_t g_camShiftE = nullptr, g_camShiftF = nullptr; static uint8_t* g_acBase = nullptr;
+static void CamShiftLog(char k, void* o, const float* v, void* ra) {
+    static LONG n = 0; if (n++ > 200000) return;
+    __try { DLog("SHIFT %c de nioh+0x%llX %.2f %.2f %.2f", k, (unsigned long long)((uint8_t*)ra - g_acBase), v[0], v[1], v[2]); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+static int TopCamType() {   // tipo do modo no topo do gerenciador de camera; -1 se nao der para ler
+    __try { uint8_t* m = *(uint8_t**)(g_camBase + 0x189F418); if (!m) return -1;
+        void** b = *(void***)m; void** e = *(void***)(m + 8); if (e == b) return -1;
+        void* top = e[-1]; typedef int(__fastcall* T_t)(void*); return ((T_t)(*(void***)top)[6])(top); } __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+static bool PendShift(float* acc, void* o, const float* v, char k) {
+    if (!g_camPushFix || !o) return false;
+    __try { if (!*((uint8_t*)o + 0x34)) return false; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    const int t = TopCamType(); if (t == 3 || t < 0) return false;
+    __try { if (!g_pendOn || GetTickCount64() - g_pendT > 150) { memset(g_pendE, 0, 16); memset(g_pendF, 0, 16); }
+        acc[0] += v[0]; acc[1] += v[1]; acc[2] += v[2]; g_pendOn = true; g_pendT = GetTickCount64();
+        DLog("SHIFT %c guardado (modo %d) %.2f %.2f %.2f", k, t, v[0], v[1], v[2]); } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    return true;
+}
+static void __fastcall h_CamShiftE(void* o, const float* v) { CamShiftLog('E', o, v, _ReturnAddress()); if (!PendShift(g_pendE, o, v, 'E')) g_camShiftE(o, v); }
+// O empurrao do corrimao (nioh+0x76FD96) so vai para a camera se o personagem levado for o dono dela. Quando quem e levado
+// e o inimigo, a camera do golpe fica no lugar do golpe e os dois ficam metros para tras. No comeco da execucao esse
+// empurrao vai para a camera mesmo assim (pelo caminho que move o olho, nioh+0x84DCF0).
+static void __fastcall h_CamShiftF(void* o, const float* v) {
+    CamShiftLog('F', o, v, _ReturnAddress());
+    namespace rt = nioh1fix::runtime;
+    const float stp = rt::IsThirtyFpsProfile() ? 2.0f : (float)(rt::ReadTimingScale() * rt::gCameraMul);
+    if (g_camPushFix && o && (uint8_t*)_ReturnAddress() == g_camBase + 0x76FD9B && GetTickCount64() - g_acamLast < 300
+        && (float)(g_frameNo.load() - g_acamStartFrame) * stp < 2.0f) {
+        bool own = true; float m = 0;
+        __try { own = *((uint8_t*)o + 0x34) != 0; m = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+        if (m > 0.0f) {   // todos os empurroes do comeco, do dono e do outro: o vai-e-vem entre os dois se anula no saldo
+            // soma os empurroes do comeco (2 passos de 1/60 s) e aplica so o saldo no fim: vai-e-vem de um lado e do outro se anula
+            if (!g_pushOn) { memset(g_pushAcc, 0, 16); g_pushOn = true; }
+            g_pushAcc[0] += v[0]; g_pushAcc[1] += v[1]; g_pushAcc[2] += v[2];
+            DLog("SHIFT F somado para a camera %.2f %.2f %.2f", v[0], v[1], v[2]);
+            return;
+        }
+    }
+    if (!PendShift(g_pendF, o, v, 'F')) g_camShiftF(o, v);
+}
+typedef float*(__fastcall* FollowPos_t)(void*, float*);
+typedef void*(__fastcall* Ray_t)(void*, void*, void*, void*, void*, void*, uint8_t);
+static FollowPos_t g_followPos = nullptr; static Ray_t g_ray = nullptr;
+// idade da ligacao "personagem segue ponto": passos seguidos em que o jogo leu este ponto (0 = ligacao nova neste passo)
+static struct FollowAge { void* o; uint64_t last; uint32_t age; } g_fAge[64]; static uint32_t g_curFollowAge = 0;
+static float* __fastcall h_FollowPos(void* o, float* out) {
+    float* r = g_followPos(o, out);
+    { const uint64_t f = g_frameNo.load(); FollowAge* e = nullptr; FollowAge* old = &g_fAge[0];
+      for (auto& x : g_fAge) { if (x.o == o) { e = &x; break; } if (x.last < old->last) old = &x; }
+      if (!e) { e = old; e->o = o; e->age = 0; } else if (e->last + 1 == f) e->age++; else if (e->last != f) e->age = 0;
+      e->last = f; g_curFollowAge = e->age; }
+    if (g_acamDbg) { static void* lo[64]; static float lp[64][3]; int j = (int)(((uintptr_t)o >> 4) & 63); __try {
+        const float d = fabsf(r[0] - lp[j][0]) + fabsf(r[1] - lp[j][1]) + fabsf(r[2] - lp[j][2]);
+        if (lo[j] != o || d > 1.0f) DLog("FOLLOW %p %.1f %.1f %.1f idade %u passo %ld", o, r[0], r[1], r[2], g_curFollowAge, (long)g_scriptTicks);
+        lo[j] = o; memcpy(lp[j], r, 12); } __except (EXCEPTION_EXECUTE_HANDLER) {} }
+    return r;
+}
+// Golpes em par perto de parede: quando o ponto que o personagem segue salta mais de 35 cm num passo, o jogo traca um raio
+// do lugar antigo ao novo e, se bater em parede, empurra o personagem de volta (nioh+0x76DE08 e nioh+0x76C721). No comeco
+// de uma execucao os dois sao teleportados ao lugar do golpe; a 60 fps isso passa, mas com o fps alto o teste pega o
+// teleporte inteiro (ate 3,6 m), bate no corrimao e devolve os dois, deixando a camera do golpe longe deles.
+// [Fps120] TeleportPush=1: com o fps alto, salto de mais de 1 m num passo e teleporte, nao movimento -> sem empurrao.
+static bool g_teleportFix = false; static LONG s_teleportSkip = 0;
+// golpe com a ligacao ja existente: a 60 fps o teleporte e o reinicio da ligacao caem no mesmo passo; com o fps alto o
+// teleporte chega 1-2 quadros antes do reinicio. Salto grande que bate: a decisao espera ate 1/60 s (posicao antiga
+// guardada); se a ligacao reiniciar, vale o teleporte como a 60; se nao, o jogo confere e empurra como sempre.
+static bool g_linkFix = false; static LONG s_linkSkip = 0, s_linkStart = 0, s_linkDefer = 0;
+static struct LinkAge { uint8_t* c; uint64_t start, last, defer; float old[4], pos[4]; } g_link[64];
+static LinkAge* g_wallCur = nullptr;
+// [Fps120] PartnerReach=1: salto grande que bate na parede, com o fps alto. O lugar do golpe fica junto do outro personagem,
+// que esta em pe no chao. Se do outro personagem ate o lugar do golpe nao ha parede, o lugar e do mesmo lado dele (na ponte)
+// e o salto vale, como a 60 fps. Se ha parede (lugar fora da ponte), o jogo empurra de volta como sempre.
+static bool g_reachFix = false; static LONG s_reach = 0, s_reachNo = 0;
+static void* __fastcall h_FollowRay(void* a, void* b, void* c, void* d, void* e, void* f, uint8_t g) {
+    if (g_teleportFix) { namespace rt = nioh1fix::runtime;
+        const float step = rt::IsThirtyFpsProfile() ? 2.0f : (float)(rt::ReadTimingScale() * rt::gCameraMul);
+        const float* p = (const float*)b; const float* q = (const float*)c;
+        const float dx = q[0] - p[0], dy = q[1] - p[1], dz = q[2] - p[2];
+        // a 60 fps o teleporte do golpe chega no passo seguinte ao inicio da camera da execucao e o jogo nao testa a parede
+        // (registro: salto de 4-5 m sem raio); com o fps alto ele chega 1 a 2 quadros depois e o raio roda e bate no corrimao.
+        // So nesse comeco da execucao (2 passos de 1/60 s) um salto grande e teleporte; fora dele a parede vale normal.
+        const float since = (float)(g_frameNo.load() - g_acamStartFrame + 1) * step;
+        if (step < 0.95f && g_acamOn && since <= 2.0f && dx * dx + dy * dy + dz * dz > 90.0f * 90.0f) {
+            const LONG k = InterlockedIncrement(&s_teleportSkip);
+            if (k <= 50) Log("TeleportPush: salto de %.0f cm no inicio da execucao tratado como teleporte (%ld)", sqrtf(dx * dx + dy * dy + dz * dz) + 10.0f, k);
+            return nullptr;
+        }
+    }
+    void* r = g_ray(a, b, c, d, e, f, g);
+    if (r && g_reachFix && g_wallCur) { namespace rt = nioh1fix::runtime;
+        const float stp = rt::IsThirtyFpsProfile() ? 2.0f : (float)(rt::ReadTimingScale() * rt::gCameraMul);
+        const float* p = (const float*)b; const float* q = (const float*)c;
+        const float dx = q[0] - p[0], dy = q[1] - p[1], dz = q[2] - p[2];
+        if (stp < 0.95f && dx * dx + dy * dy + dz * dz > 80.0f * 80.0f) {
+            // o outro personagem: quem tambem segue alguem neste quadro ou no anterior, o mais perto do lugar do golpe
+            float pp[4] = {}; bool okp = false; float best = 400.0f * 400.0f; const uint64_t fn = g_frameNo.load();
+            for (auto& x : g_link) { if (!x.c || &x == g_wallCur || x.last + 2 < fn) continue;
+                const float ex = q[0] - x.pos[0], ey = q[1] - x.pos[1], ez = q[2] - x.pos[2]; const float d2 = ex * ex + ey * ey + ez * ez;
+                if (d2 < best) { best = d2; memcpy(pp, x.pos, 16); okp = true; } }
+            if (!okp) { const LONG k = InterlockedIncrement(&s_reachNo); if (k <= 50) Log("PartnerReach: salto de %.0f cm sem o outro personagem por perto (%ld)", sqrtf(dx * dx + dy * dy + dz * dz) + 10.0f, k); }
+            if (okp) { const float ex = q[0] - pp[0], ey = q[1] - pp[1], ez = q[2] - pp[2]; const float dd = sqrtf(ex * ex + ey * ey + ez * ez);
+                void* r2 = dd < 400.0f ? g_ray(a, pp, c, d, e, f, g) : r;
+                if (!r2) { const LONG k = InterlockedIncrement(&s_reach);
+                    if (k <= 50) Log("PartnerReach: salto de %.0f cm aceito, lugar a %.0f cm do outro sem parede no meio (%ld)", sqrtf(dx * dx + dy * dy + dz * dz) + 10.0f, dd, k);
+                    DLog("REACH aceito %p", g_wallCur->c); g_wallCur = nullptr; return nullptr; }
+                const LONG k = InterlockedIncrement(&s_reachNo);
+                if (k <= 50) Log("PartnerReach: salto de %.0f cm recusado, parede entre o outro e o lugar (%.0f cm) (%ld)", sqrtf(dx * dx + dy * dy + dz * dz) + 10.0f, dd, k); }
+        }
+    }
+    if (r && g_linkFix && g_wallCur) { namespace rt = nioh1fix::runtime; LinkAge* L = g_wallCur; g_wallCur = nullptr;
+        const float* p = (const float*)b; const float* q = (const float*)c;
+        const float dx = q[0] - p[0], dy = q[1] - p[1], dz = q[2] - p[2];
+        if (dx * dx + dy * dy + dz * dz > 80.0f * 80.0f) {
+            if (!L->defer) { L->defer = g_frameNo.load(); __try { memcpy(L->old, L->c + 0x210, 16); } __except (EXCEPTION_EXECUTE_HANDLER) { L->defer = 0; } }
+            if (L->defer) { const LONG k = InterlockedIncrement(&s_linkDefer);
+                if (k <= 50) Log("LinkStart: salto de %.0f cm bateu, decisao adiada ate 1/60 s (%ld)", sqrtf(dx * dx + dy * dy + dz * dz) + 10.0f, k);
+                DLog("LINK adiado %p", L->c); return nullptr; }
+        }
+    }
+    g_wallCur = nullptr;
+    if (g_acamDbg) { static LONG n = 0; if (n++ < 200000) __try { const float* p = (const float*)b; const float* q = (const float*)c;
+        DLog("FOLLOWRAY %s idade %u nioh+0x%llX de %.1f %.1f %.1f ate %.1f %.1f %.1f", r ? "BATEU" : "livre", g_curFollowAge, (unsigned long long)((uint8_t*)_ReturnAddress() - g_acBase), p[0], p[1], p[2], q[0], q[1], q[2]); } __except (EXCEPTION_EXECUTE_HANDLER) {} }
+    return r;
+}
+static void* DetourExact(uint8_t* p, const uint8_t* pro, size_t len, void* hook, const char* name);
+typedef void(__fastcall* CharMove_t)(uint8_t*, float*);
+static CharMove_t g_charMove = nullptr;
+static void __fastcall h_CharMove(uint8_t* c, float* dt) {
+    float p0[4] = {}; __try { memcpy(p0, c + 0x140, 16); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    g_charMove(c, dt);
+    if (GetTickCount64() - g_acamLast < 1500) { static LONG n = 0; if (n++ < 60000) __try { const float* p = (const float*)(c + 0x140);
+        Log("CHAR %p dt %.3f pos %.1f %.1f %.1f andou %.1f %.1f %.1f segue %p", c, *dt, p[0], p[1], p[2], p[0]-p0[0], p[1]-p0[1], p[2]-p0[2], *(void**)(c + 0x250)); } __except (EXCEPTION_EXECUTE_HANDLER) {} }
+}
+// Golpes em par (execucao, pulo por tras): CActModuleActionMotNode, slot 20 (nioh+0x701600), gruda um personagem no outro
+// e leva a camera junto. O jogo foi feito para rodar isso a 60/s; com 1 passo por quadro a 228 fps a correcao briga com
+// a colisao perto de parede e arrasta personagem e camera por metros. [Fps120] SyncAttach60=1 roda so nos passos de 1/60 s.
+typedef void(__fastcall* SyncAttach_t)(void*, void*);
+static SyncAttach_t g_syncAttach = nullptr; static LONG s_syncRun = 0, s_syncSkip = 0; static int g_syncMode = 1;
+static bool NodePos(uint8_t* n, float* out) {   // como o jogo: [n+8] e a tabela, slot 0 devolve a posicao
+    __try { if (!n) return false; auto** vt = *(void***)(n + 8); auto f = (const float* (__fastcall*)(void*))vt[0]; const float* m = f(n); if (!m) return false; memcpy(out, m, 12); return true; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+static void __fastcall h_SyncAttach(void* a, void* b) {
+    if (g_syncMode == 1 && g_scriptTicks <= 0) { s_syncSkip++; return; }
+    s_syncRun++; g_syncAttach(a, b);
+    if (g_syncMode >= 1 && g_acamDbg) { static LONG n = 0; if (n++ < 30000) { uint8_t* x = (uint8_t*)a; float p[3] = {}, q[3] = {}; uint8_t* l = nullptr; uint8_t* f = nullptr;
+        __try { l = *(uint8_t**)(x + 0x50); f = *(uint8_t**)(x + 0x5B0); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+        const bool okl = NodePos(l, p), okf = NodePos(f, q); if (!okf) return;
+        DLog("SYNC %p lider %d %.1f %.1f %.1f outro %d %.1f %.1f %.1f passo %ld", a, okl, p[0], p[1], p[2], okf, q[0], q[1], q[2], (long)g_scriptTicks); } }
+}
+static void PatchSyncAttach(uint8_t* base) {
+    g_syncMode = (int)GetPrivateProfileIntW(L"Fps120", L"SyncAttach60", 1, GamePath(L"NiohStutterFix.ini").c_str());
+    if (!g_cfg.fps120 || !g_syncMode) return;
+    auto** slot = (void**)(base + 0x11A3530 + 20 * 8);
+    if (*slot != base + 0x701600) { Log("SyncAttach: tabela diferente -> sem correcao"); return; }
+    DWORD old; if (!VirtualProtect(slot, 8, PAGE_READWRITE, &old)) return;
+    g_syncAttach = (SyncAttach_t)*slot; *slot = (void*)&h_SyncAttach; VirtualProtect(slot, 8, old, &old);
+    Log("SyncAttach: modo %d (1 = golpes em par a 60/s, 2 = so registro)", g_syncMode);
+}
+static void PatchTeleportPush(uint8_t* base, uint8_t* mem) {
+    g_teleportFix = g_cfg.fps120 && GetPrivateProfileIntW(L"Fps120", L"TeleportPush", 0, GamePath(L"NiohStutterFix.ini").c_str()) != 0;
+    const bool log = g_cfg.log && GetPrivateProfileIntW(L"Debug", L"AnimCamLog", 0, GamePath(L"NiohStutterFix.ini").c_str()); g_acamDbg = log;
+    if (!g_teleportFix && !log) return;
+    g_acBase = base; g_ray = (Ray_t)(base + 0x7D2BF0); g_followPos = (FollowPos_t)(base + 0x766050);
+    mem[0] = 0xFF; mem[1] = 0x25; *(int32_t*)(mem + 2) = 0; *(uint64_t*)(mem + 6) = (uint64_t)&h_FollowRay;
+    mem[16] = 0xFF; mem[17] = 0x25; *(int32_t*)(mem + 18) = 0; *(uint64_t*)(mem + 22) = (uint64_t)&h_FollowPos;
+    FlushInstructionCache(GetCurrentProcess(), mem, 32);
+    int ok = 0;
+    {   // inicio de cada execucao: a camera dela (AnimationCameraMode, slot 4) marca o quadro
+        auto** slot = (void**)(base + 0x11EE1D0 + 4 * 8); DWORD old;
+        if (*slot == base + 0x84BED0 && VirtualProtect(slot, 8, PAGE_READWRITE, &old)) {
+            g_animCamUpdate = (AnimCamUpdate_t)*slot; *slot = (void*)&h_AnimCamUpdate; VirtualProtect(slot, 8, old, &old); g_acamOn = true; ok++;
+        }
+    }
+    if (log) for (uint32_t at : { 0x76DC56u, 0x76C5AFu }) {
+        uint8_t* p = base + at; if (p[0] != 0xE8 || (uint32_t)(p + 5 + *(int32_t*)(p + 1) - base) != 0x766050u) continue;
+        uint8_t e[5]; memcpy(e, p, 5); ok += PatchJump(p, e, 5, mem + 16, 0xE8);
+    }
+    for (uint32_t at : { 0x76DE08u, 0x76C721u }) {
+        uint8_t* p = base + at; if (p[0] != 0xE8 || (uint32_t)(p + 5 + *(int32_t*)(p + 1) - base) != 0x7D2BF0u) continue;
+        uint8_t e[5]; memcpy(e, p, 5); ok += PatchJump(p, e, 5, mem, 0xE8);
+    }
+    Log("TeleportPush: %s (%d de 5 pontos)", g_teleportFix ? "teleporte do golpe sem empurrao no fps alto" : "so registro", ok);
+}
+// Golpes em par perto do corrimao: quando um personagem passa a seguir o outro, o jogo nao confere a parede no primeiro
+// passo ([c+0x438] = 0) e o teleporte do golpe passa. A 60 fps esse passo cobre 1/60 s e o teleporte cai nele; com o fps
+// alto ele cobre so 1 quadro e o teleporte chega 1 a 2 quadros depois, ja conferido -> bate no corrimao e a camera fica
+// longe. [Fps120] LinkStart60=1: o comeco sem conferir dura 1/60 s em qualquer fps, como a 60.
+static bool __fastcall h_WallCheck(uint8_t* c) {
+    const bool flag = c[0x438] != 0; const uint64_t f = g_frameNo.load();
+    LinkAge* e = nullptr; LinkAge* old = &g_link[0];
+    for (auto& x : g_link) { if (x.c == c) { e = &x; break; } if (x.last < old->last) old = &x; }
+    if (!e) { e = old; e->c = c; e->start = 0; e->defer = 0; }
+    e->last = f; g_wallCur = nullptr; __try { memcpy(e->pos, c + 0x210, 16); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    if (!flag) { e->start = f; e->defer = 0; InterlockedIncrement(&s_linkStart); DLog("LINK inicio %p", c); return false; }
+    if (!g_linkFix) { g_wallCur = g_reachFix ? e : nullptr; return true; }
+    namespace rt = nioh1fix::runtime;
+    const float step = rt::IsThirtyFpsProfile() ? 2.0f : (float)(rt::ReadTimingScale() * rt::gCameraMul);
+    if (step >= 0.95f) { e->defer = 0; return true; }
+    if (e->start && (float)(f - e->start) * step < 1.0f) { InterlockedIncrement(&s_linkSkip); DLog("LINK sem conferir %p quadro %llu", c, f - e->start); return false; }
+    if (e->defer) {   // salto adiado: volta a comparar a partir da posicao antiga
+        __try { memcpy(c + 0x210, e->old, 16); } __except (EXCEPTION_EXECUTE_HANDLER) { e->defer = 0; }
+        if (e->defer && (float)(f - e->defer) * step >= 1.0f) { DLog("LINK adiado %p venceu, jogo confere", c); e->defer = 0; return true; }
+    }
+    g_wallCur = e; return true;
+}
+static void PatchLinkStart(uint8_t* base) {
+    g_linkFix = g_cfg.fps120 && GetPrivateProfileIntW(L"Fps120", L"LinkStart60", 0, GamePath(L"NiohStutterFix.ini").c_str()) != 0;
+    g_reachFix = g_cfg.fps120 && GetPrivateProfileIntW(L"Fps120", L"PartnerReach", 0, GamePath(L"NiohStutterFix.ini").c_str()) != 0;
+    if (g_reachFix) Log("PartnerReach: salto do golpe vale se o lugar for alcancavel pelo outro personagem");
+    if (!g_linkFix && !g_reachFix && !g_acamDbg) return;
+    uint8_t* mem = nullptr;
+    for (uintptr_t a = ((uintptr_t)base - 0x300000) & ~0xFFFFull; !mem && a > (uintptr_t)base - 0x70000000ull; a -= 0x100000)
+        mem = (uint8_t*)VirtualAlloc((void*)a, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    if (!mem) { Log("LinkStart: sem memoria proxima"); return; }
+    static const uint8_t pat1[13] = { 0x44, 0x38, 0xA6, 0x38, 0x04, 0x00, 0x00, 0x0F, 0x84, 0x47, 0x02, 0x00, 0x00 };
+    static const uint8_t pat2[13] = { 0x80, 0xBE, 0x38, 0x04, 0x00, 0x00, 0x00, 0x0F, 0x84, 0x17, 0x03, 0x00, 0x00 };
+    struct Site { uint32_t at; const uint8_t* pat; uint32_t skip; } sites[] = { { 0x76DCB7u, pat1, 0x76DF0Bu }, { 0x76C5B4u, pat2, 0x76C8D8u } };
+    int ok = 0; uint8_t* s = mem;
+    for (auto& st : sites) {
+        uint8_t* p = base + st.at; if (memcmp(p, st.pat, 13) != 0) continue;
+        static const uint8_t pre[] = { 0x50, 0x51, 0x52, 0x41, 0x50, 0x41, 0x51, 0x41, 0x52, 0x41, 0x53, 0x48, 0x83, 0xEC, 0x28, 0x48, 0x89, 0xF1, 0x48, 0xB8 };
+        static const uint8_t post[] = { 0xFF, 0xD0, 0x84, 0xC0, 0x48, 0x8D, 0x64, 0x24, 0x28, 0x41, 0x5B, 0x41, 0x5A, 0x41, 0x59, 0x41, 0x58, 0x5A, 0x59, 0x58, 0x74, 0x0E };
+        uint8_t* q = s; memcpy(q, pre, sizeof(pre)); q += sizeof(pre); *(uint64_t*)q = (uint64_t)&h_WallCheck; q += 8;
+        memcpy(q, post, sizeof(post)); q += sizeof(post);
+        q[0] = 0xFF; q[1] = 0x25; *(int32_t*)(q + 2) = 0; *(uint64_t*)(q + 6) = (uint64_t)(p + 13); q += 14;
+        q[0] = 0xFF; q[1] = 0x25; *(int32_t*)(q + 2) = 0; *(uint64_t*)(q + 6) = (uint64_t)(base + st.skip); q += 14;
+        FlushInstructionCache(GetCurrentProcess(), s, q - s);
+        DWORD old; if (!VirtualProtect(p, 13, PAGE_EXECUTE_READWRITE, &old)) continue;
+        uint8_t b[13]; b[0] = 0xE9; *(int32_t*)(b + 1) = (int32_t)(s - (p + 5)); memset(b + 5, 0x90, 8);
+        memcpy(p, b, 13); VirtualProtect(p, 13, old, &old); FlushInstructionCache(GetCurrentProcess(), p, 13);
+        s = q + 2; ok++;
+    }
+    Log("LinkStart: %s (%d de 2 pontos)", g_linkFix ? "comeco do golpe em par sem conferir a parede por 1/60 s, como a 60 fps" : "so registro", ok);
+}
+static void PatchAnimCamLog(uint8_t* base, uint8_t* mem) {
+    g_camBase = base;
+    g_camPushFix = g_cfg.fps120 && GetPrivateProfileIntW(L"Fps120", L"CamFollowPush", 1, GamePath(L"NiohStutterFix.ini").c_str()) != 0;
+    const bool camLog = g_cfg.log && GetPrivateProfileIntW(L"Debug", L"AnimCamLog", 0, GamePath(L"NiohStutterFix.ini").c_str());
+    if (!camLog && !g_camPushFix) return;
+    auto** slot = (void**)(base + 0x11EE1D0 + 4 * 8); DWORD old;
+    if (*slot != (void*)&h_AnimCamUpdate) {
+        if (*slot != base + 0x84BED0) { Log("ACAM: tabela diferente"); return; }
+        if (!VirtualProtect(slot, 8, PAGE_READWRITE, &old)) return;
+        g_animCamUpdate = (AnimCamUpdate_t)*slot; *slot = (void*)&h_AnimCamUpdate; VirtualProtect(slot, 8, old, &old);
+    }
+    auto** gs = (void**)(base + 0x11EE120 + 4 * 8);
+    if (camLog && *gs == base + 0x855250 && VirtualProtect(gs, 8, PAGE_READWRITE, &old)) { g_gameCamUpd2 = (AnimCamUpdate_t)*gs; *gs = (void*)&h_GameCamLog; VirtualProtect(gs, 8, old, &old); }
+    g_acBase = base; g_camShiftE = (CamShift_t)(base + 0x9175C0); g_camShiftF = (CamShift_t)(base + 0x9175E0);
+    mem[0] = 0xFF; mem[1] = 0x25; *(int32_t*)(mem + 2) = 0; *(uint64_t*)(mem + 6) = (uint64_t)&h_CamShiftE;
+    mem[16] = 0xFF; mem[17] = 0x25; *(int32_t*)(mem + 18) = 0; *(uint64_t*)(mem + 22) = (uint64_t)&h_CamShiftF;
+    FlushInstructionCache(GetCurrentProcess(), mem, 32);
+    int ok = 0;
+    for (uint32_t at : { 0x6FF3B1u, 0x76FCABu, 0x76FCBDu, 0x701AFCu, 0x76FD96u }) {
+        uint8_t* p = base + at; const uint32_t tgt = at == 0x701AFCu || at == 0x76FD96u ? 0x9175E0u : 0x9175C0u;
+        if (p[0] != 0xE8 || (uint32_t)(p + 5 + *(int32_t*)(p + 1) - base) != tgt) continue;
+        uint8_t e[5]; memcpy(e, p, 5); ok += PatchJump(p, e, 5, tgt == 0x9175C0u ? mem : mem + 16, 0xE8);
+    }
+    g_followPos = (FollowPos_t)(base + 0x766050); g_ray = (Ray_t)(base + 0x7D2BF0);
+    mem[32] = 0xFF; mem[33] = 0x25; *(int32_t*)(mem + 34) = 0; *(uint64_t*)(mem + 38) = (uint64_t)&h_FollowPos;
+    mem[48] = 0xFF; mem[49] = 0x25; *(int32_t*)(mem + 50) = 0; *(uint64_t*)(mem + 54) = (uint64_t)&h_FollowRay;
+    FlushInstructionCache(GetCurrentProcess(), mem, 64);
+    for (auto pr : std::initializer_list<std::pair<uint32_t, uint32_t>>{}) {
+        uint8_t* p = base + pr.first; if (p[0] != 0xE8 || (uint32_t)(p + 5 + *(int32_t*)(p + 1) - base) != pr.second) continue;
+        uint8_t e[5]; memcpy(e, p, 5); ok += PatchJump(p, e, 5, pr.second == 0x766050u ? mem + 32 : mem + 48, 0xE8);
+    }
+    Log("ACAM: %s%s (%d desvios)", g_camPushFix ? "empurrao do golpe levado para a camera" : "", camLog ? " + registro" : "", ok);
+}
 // Camera: a aceleracao do giro (nioh+0x85339F) e o tempo sem mexer nela (nioh+0x853505) somam um valor por passo.
 static void PatchCamera(uint8_t* base, uint8_t* mem) {
     auto* scale = (uint8_t*)nioh1fix::runtime::g.timingData;
@@ -3052,7 +3419,7 @@ static void PatchFilterFade(uint8_t* base) {
 }
 static bool SafeRead(uint64_t at, void* out, size_t n) { __try { memcpy(out, (const void*)at, n); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; } }
 static void WorldStats() {
-    if (const uint64_t m = s_scMission.exchange(0), o = s_scObject.exchange(0), mr = s_scMissionRun.exchange(0), r = s_scObjectRun.exchange(0); m || o) Log("  Scripts: fase %llu passos do jogo -> %llu executados (%llu com relogio parado); objetos %llu -> %llu", m, mr, s_scMissionHeld.exchange(0), o, r);
+    if (const uint64_t m = s_scMission.exchange(0), o = s_scObject.exchange(0), mr = s_scMissionRun.exchange(0), r = s_scObjectRun.exchange(0); m || o) Log("  Scripts: fase %llu passos do jogo -> %llu executados (%llu com relogio parado); objetos %llu -> %llu (%ld interacoes guardadas, %ld passos com area ligada)", m, mr, s_scMissionHeld.exchange(0), o, r, InterlockedExchange(&s_scInteract, 0), InterlockedExchange(&s_areaSeen, 0));
     if (!g_world || !g_worldSeen) return;
     auto* slots = (volatile float*)nioh1fix::runtime::g.timingData; float dt = 0, grass[4] = {}, ui[6] = {}; uint64_t ctx = 0;
     if (g_worldSeen[0] && SafeRead(g_worldSeen[0] + 0x50, &ctx, 8) && ctx) { SafeRead(ctx + 0x18322C, &dt, 4); SafeRead(ctx + 0x182EC0 + 0x2C, grass, 16); }
@@ -3115,6 +3482,9 @@ static void PatchGameTick() {    static bool done = false; if (done) return; don
     PatchChain(base, mem + 64);
     PatchPose(base, mem + 0x100);
     PatchCamera(base, mem + 0x140);
+    PatchSyncAttach(base);
+    PatchTeleportPush(base, mem + 0xF80); PatchLinkStart(base);
+    PatchAnimCamLog(base, mem + 0xF00);
     PatchWorld(base, mem + 0x200); PatchFilterFade(base);
     PatchCamAnim(base, mem + 0x900);
     PatchScripts(base, mem + 0xA00);
@@ -4188,7 +4558,7 @@ static void Init() {    QueryPerformanceFrequency(&g_qpf);
         if (g_log) setvbuf(g_log, nullptr, _IOFBF, 64 * 1024);
     }
     if (g_log) if (HANDLE h = CreateThread(nullptr, 0, [](LPVOID) -> DWORD { for (;;) { Sleep(2000); LogFlush(); } }, nullptr, 0, nullptr)) CloseHandle(h);   // se o PC travar, o log mostra ate onde foi
-    Log("NiohStutterFix v1.5.3 carregado. Pasta: %ls", g_gameDir);
+    Log("NiohStutterFix v1.5.4 carregado. Pasta: %ls", g_gameDir);
     SYSTEM_INFO si; GetSystemInfo(&si);
     DWORD_PTR pm = 0, sm = 0; GetProcessAffinityMask(GetCurrentProcess(), &pm, &sm);
     MEMORYSTATUSEX ms{ sizeof(ms) }; GlobalMemoryStatusEx(&ms);

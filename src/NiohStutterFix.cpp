@@ -246,6 +246,9 @@ static void LoadConfig() {
     g_cfg.fpsCap = I(L"Fps120", L"FpsCap", -1);
     g_cfg.capBelow = std::clamp(I(L"Fps120", L"FpsCapBelowHz", 5), 0, 50);
     { wchar_t b[16]{}; GetPrivateProfileStringW(L"Fps120", L"FpsCap", L"", b, 16, GamePath(L"NiohStutterFix.ini").c_str()); if (!_wcsicmp(b, L"auto")) { g_cfg.capAuto = true; g_cfg.fpsCap = 120; } }
+    // v1.6: o mod nao trava mais o fps no modo de fps alto; quem limita e o RivaTuner (ou outro limitador do jogador).
+    // FpsCap do .ini e ignorado nesse modo (o modo de 60 fps, Enable=0, continua como antes).
+    if (g_cfg.fps120) { g_cfg.capAuto = false; g_cfg.fpsCap = 0; }
     g_cfg.pace = I(L"Limiter", L"Pace", 0);
     g_cfg.worldTime = I(L"Fps120", L"WorldTime", 1);   // 1 tambem quando o .ini e de uma versao antiga, sem esta linha
     g_cfg.camFix = I(L"Fps120", L"CamFix", g_cfg.worldTime);
@@ -3597,6 +3600,14 @@ static void FrameTick() {
     // A trava de passos (TickLock) da 1 passo por frame, mas so se estiver instalada e se o jogo passar de ~40 fps: abaixo disso a
     // espera de 25 ms libera passos extras (ex.: 2 por frame a 20 fps). Por isso a correcao segue sempre os passos MEDIDOS;
     // com a trava funcionando a medida da exatamente TickLock e a correcao fica em 2/TickLock, como antes.
+    if (g_cfg.log && g_cfg.fps120 && !nioh1fix::runtime::IsThirtyFpsProfile()) {   // v1.6c (diagnostico): passos de logica em cada quadro, a cada 10 s
+        static LONG pin = 0; static uint64_t h[4] = {}; static int64_t t0 = 0; static int seq = 0, seqMax = 0, alt = 0; static LONG prevD = -1;
+        const LONG in = nioh1fix::runtime::g.inputUpdates, d = in - pin; pin = in;
+        if (d >= 0 && d < 100) { h[std::min<LONG>(d, 3)]++; if (prevD >= 0 && d != prevD) alt++; prevD = d; }
+        const int64_t now = Qpc(); if (!t0) t0 = now; else if (now - t0 > g_qpf.QuadPart * 10) {
+            Log("Passos de logica por quadro (10 s): 0=%llu 1=%llu 2=%llu 3+=%llu, trocas %d", (unsigned long long)h[0], (unsigned long long)h[1], (unsigned long long)h[2], (unsigned long long)h[3], alt);
+            h[0] = h[1] = h[2] = h[3] = 0; alt = 0; t0 = now; }
+    }
     if (g_cfg.fps120 && g_cfg.fps120Speed == 0.0 && (g_frameNo % 60) == 0) {
         static LONG lp = 0, li = 0; static int64_t lastLog = 0; static double lastR = 0;
         const double locked = g_cfg.tickLock > 0 && g_gameTickOrig ? (double)g_cfg.tickLock : 0.0;
@@ -4138,6 +4149,7 @@ static void SetCap(int cap) { g_cfg.fpsCap = cap; nioh1fix::runtime::gStableTarg
 static void ReloadCap() {
     if (g_cfg.capAuto && g_cfg.fps120) if (const int c = g_autoCap; c && c != g_cfg.fpsCap) { SetCap(c); Log("FpsCap automatico: monitor %d Hz -> %d fps (%d%% abaixo)", g_autoHz.load(), c, g_cfg.capBelow); }
     static int64_t next = 0; static FILETIME seen{}; const int64_t now = Qpc();
+    if (g_cfg.fps120) return;   // v1.6: sem trava propria no fps alto
     if (!g_cfg.pace || !g_cfg.fps120 || now < next) return;
     next = now + g_qpf.QuadPart; const std::wstring ini = GamePath(L"NiohStutterFix.ini");
     WIN32_FILE_ATTRIBUTE_DATA fa{}; if (!GetFileAttributesExW(ini.c_str(), GetFileExInfoStandard, &fa)) return;
@@ -4599,7 +4611,7 @@ static void Init() {    QueryPerformanceFrequency(&g_qpf);
         if (g_log) setvbuf(g_log, nullptr, _IOFBF, 64 * 1024);
     }
     if (g_log) if (HANDLE h = CreateThread(nullptr, 0, [](LPVOID) -> DWORD { for (;;) { Sleep(2000); LogFlush(); } }, nullptr, 0, nullptr)) CloseHandle(h);   // se o PC travar, o log mostra ate onde foi
-    Log("NiohStutterFix v1.5.5 carregado. Pasta: %ls", g_gameDir);
+    Log("NiohStutterFix v1.6 carregado. Pasta: %ls", g_gameDir);
     SYSTEM_INFO si; GetSystemInfo(&si);
     DWORD_PTR pm = 0, sm = 0; GetProcessAffinityMask(GetCurrentProcess(), &pm, &sm);
     MEMORYSTATUSEX ms{ sizeof(ms) }; GlobalMemoryStatusEx(&ms);

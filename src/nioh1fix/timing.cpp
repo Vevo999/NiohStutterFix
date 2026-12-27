@@ -13,6 +13,7 @@ double gSpeedCorrection = 1.0;   // multiplica o intervalo medido; <1 deixa anim
 UINT gPresentFlags = 0;
 bool gStableInterval = true;
 int gStableTargetFps = kInternalTargetFps;
+LONG64 gExternalTargetTicks = 0;   // v1.6b: intervalo fixo medido da trava de fora (0 = nenhum)
 int gTickSmooth = 1;   // compensa a alternancia de 2/3 passos de logica por frame
 int gHitchHide = 0; double gHitchHideRatio = 1.5, gHitchHideMaxMs = 60.0; bool gHitchHideLog = false;
 volatile LONG gHitchHidden = 0; double gHitchLostMs = 0;
@@ -168,11 +169,17 @@ HRESULT AggressivePresent(void* renderer, const std::uint8_t* config) {
         }
         // FpsCap=0 (fps livre ou travado por fora, ex.: RTSS): segue a media dos ultimos frames enquanto o ritmo e estavel,
         // para o passo do jogo nao tremer com a variacao de cada frame; mudanca maior que 20% vale na hora.
-        static double livre = 0;
-        if (gStableInterval && gStableTargetFps == 0 && !IsThirtyFpsProfile()) {
-            if (livre > 0 && ticks > livre * 0.8 && ticks < livre * 1.2) { livre += (double(ticks) - livre) * 0.1; ticks = LONG64(livre + 0.5); }
-            else livre = double(ticks);
-        } else livre = 0;
+        // v1.6b: com a trava de fora (RTSS) o passo tem que ser CONSTANTE, como com a nossa trava: a roupa e as armas
+        // nas costas usam Verlet, e um passo que varia um pouco a cada quadro faz elas tremerem. Mede o ritmo, arredonda
+        // para um fps inteiro e usa esse intervalo fixo enquanto o quadro estiver a +-20% dele; so troca o alvo se o ritmo mudar mais de 3%.
+        static double livre = 0; static LONG64 alvo = 0;
+        if (gStableInterval && gStableTargetFps == 0 && g.frequency.QuadPart > 0 && !IsThirtyFpsProfile()) {
+            if (livre > 0 && ticks > livre * 0.8 && ticks < livre * 1.2) livre += (double(ticks) - livre) * 0.02; else livre = double(ticks);
+            const double f = double(g.frequency.QuadPart);
+            if (!alvo || livre > alvo * 1.03 || livre < alvo * 0.97) { alvo = LONG64(f / std::round(f / livre) + 0.5); static int n = 0; if (++n <= 400 && f / livre > 100) { std::ostringstream o; o.setf(std::ios::fixed); o.precision(0); o << "Trava de fora: passo fixo de " << f / double(alvo) << " fps"; Log(o.str()); } }
+            if (ticks > alvo * 8 / 10 && ticks < alvo * 12 / 10) ticks = alvo;
+            gExternalTargetTicks = alvo;
+        } else { livre = 0; alvo = 0; gExternalTargetTicks = 0; }
         // NiohStutterFix (HitchHide): um quadro isolado muito mais longo que os vizinhos (o jogo parou copiando
         // dados) nao vira um passo grande do jogo. Antes, o tempo parado era somado nos quadros seguintes e a camera
         // e o personagem davam um tranco depois da parada. Agora o jogo so perde esses ms e o movimento segue no mesmo
@@ -181,7 +188,7 @@ HRESULT AggressivePresent(void* renderer, const std::uint8_t* config) {
             static double normal = 0; static int seguidos = 0; static int curtos = 0;
             const double freq = double(g.frequency.QuadPart), maxT = freq * gHitchHideMaxMs / 1000.0;
             // referencia = media dos quadros normais, nunca menor que o intervalo da trava de fps
-            const double ref = (std::max)(normal, gStableTargetFps > 0 ? freq / gStableTargetFps : 0.0);
+            const double ref = (std::max)(normal, gStableTargetFps > 0 ? freq / gStableTargetFps : double(gExternalTargetTicks));
             if (ref > 0 && double(ticks) > ref * gHitchHideRatio && double(ticks) < maxT && seguidos < 2) {
                 ++seguidos;
                 InterlockedIncrement(&gHitchHidden);
@@ -202,6 +209,13 @@ HRESULT AggressivePresent(void* renderer, const std::uint8_t* config) {
                 seguidos = 0;
             }
         }
+        // v1.6c (diagnostico): a cada 10 s grava quantos passos foram iguais ao passo fixo e a faixa dos outros
+        { static LONG64 t0 = 0, mn = 0, mx = 0; static long igual = 0, total = 0; const LONG64 a = gExternalTargetTicks;
+          if (a) { total++; if (ticks == a) igual++; else { if (!mn || ticks < mn) mn = ticks; if (ticks > mx) mx = ticks; } }
+          if (!t0) t0 = start.QuadPart; else if (g.frequency.QuadPart > 0 && start.QuadPart - t0 > g.frequency.QuadPart * 10) {
+            if (total) { std::ostringstream o; o.setf(std::ios::fixed); o.precision(3); const double ms = 1000.0 / double(g.frequency.QuadPart);
+              o << "Passo do jogo (trava de fora): fixo " << double(a) * ms << " ms em " << igual << " de " << total << " quadros; outros de " << double(mn) * ms << " a " << double(mx) * ms << " ms"; Log(o.str()); }
+            t0 = start.QuadPart; mn = mx = 0; igual = total = 0; } }
         InterlockedExchange64(&g.lastPresentInterval, ticks);
         if (g.frequency.QuadPart > 0)
             PublishTimingScale(UpdateTimingScale(g.timing,

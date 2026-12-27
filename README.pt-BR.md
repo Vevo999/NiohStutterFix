@@ -12,8 +12,7 @@ Um mod para **Nioh: Complete Edition** (Steam, Windows) que reduz os engasgos ao
 
 - **Menos engasgos nas trocas de área.** Texturas e geometria que o jogo já carregou são reaproveitadas, em vez de enviadas de novo para a placa de vídeo, e a memória necessária é preparada antes.
 - **Fps alto na velocidade certa.** A lógica do jogo, as animações, a roupa, o vento, os menus, a câmera e a corrente da kusarigama acompanham o fps real.
-- **Limite de fps automático.** O mod lê os Hz do monitor e trava 5% abaixo, o que mantém o jogo dentro da faixa do G-Sync/FreeSync. Você também pode definir um número fixo.
-- **Ritmo de frames preciso.** Cada frame pronto espera a hora exata, logo antes de ir para a tela.
+- **Limite de fps com o RivaTuner.** Desde a v1.6 o mod não trava mais o fps. Defina o limite que quiser no RivaTuner Statistics Server (veja Limite de fps).
 - **Ajuste automático para G-Sync/FreeSync.** Com taxa de atualização variável, o v-sync é desligado. Sem ela, o v-sync fica ligado para evitar tearing.
 - **Menos pop-in e texturas mais nítidas.** Os objetos aparecem com o dobro da distância, com filtro anisotrópico de 16x. O motion blur vem desligado.
 
@@ -45,28 +44,28 @@ Picos maiores ainda são esperados nas telas de carregamento, na primeira visita
 - Para passar de 60 fps: um monitor acima de 60 Hz.
 - RAM e memória de vídeo livres. O mod deixa buffers e texturas prontos, usando até 1/6 da memória de vídeo (1/3 em placas com 24 GB ou mais).
 
-Se você usa outro limitador de fps, como o RivaTuner, o Special K ou o do driver da placa de vídeo, desligue-o para os dois não brigarem.
+Você precisa de um limitador de fps. O recomendado é o RivaTuner Statistics Server (veja abaixo).
 
-## Limite de fps
+## Limite de fps (RivaTuner)
 
-Edite `FpsCap` no `NiohStutterFix.ini`. Dá para trocar com o jogo aberto: salve o arquivo e espere um ou dois segundos.
+Desde a v1.6 o mod não trava o fps. Sem um limitador, o jogo pode passar de 400 fps, o que gasta energia à toa e pode fazer a roupa atravessar o corpo. Use o **RivaTuner Statistics Server** (RTSS), que vem com o MSI Afterburner e também pode ser baixado sozinho:
 
-| Valor | Resultado |
-|---|---|
-| `FpsCap=auto` | 5% abaixo dos Hz do monitor (padrão) |
-| `FpsCap=120` | Trava fixa nesse número |
-| `FpsCap=0` | Sem limite |
+1. Abra o RTSS, clique em **Add** e escolha o `nioh.exe` na pasta do jogo. (O perfil **Global** também funciona, mas limita todos os jogos.)
+2. Com o perfil do `nioh.exe` selecionado, digite o fps que você quer em **Framerate limit** e aperte Enter.
+3. Deixe o RTSS aberto enquanto joga. Nas configurações do jogo, continue com o modo de **60 fps**, como antes.
 
-Com `auto`:
+Com G-Sync/FreeSync, coloque o limite uns 5% abaixo dos Hz do monitor, para o jogo ficar dentro da faixa da taxa variável:
 
-| Monitor | Limite |
+| Monitor | Limite no RTSS |
 |---|---|
 | 120 Hz | 114 fps |
 | 144 Hz | 136 fps |
 | 165 Hz | 156 fps |
 | 240 Hz | 228 fps |
 
-A porcentagem fica em `FpsCapBelowHz`. Se o seu PC não segurar o limite automático nas cenas pesadas, uma trava fixa mais baixa dá um resultado mais estável.
+Sem taxa variável, use os Hz do monitor. Se o seu PC não segurar o limite nas cenas pesadas, um limite mais baixo dá um resultado mais estável. Não passe de 240 fps: a roupa só foi testada até aí.
+
+O `FpsCap` do `NiohStutterFix.ini` é ignorado no modo de fps alto. O ini de 60 fps (`NiohStutterFix_60fps.ini`) continua travando o jogo em 60 fps, sem precisar de limitador.
 
 ## Configurações principais
 

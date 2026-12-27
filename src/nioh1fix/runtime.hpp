@@ -91,6 +91,7 @@ extern double gSpeedCorrection;
 extern UINT gPresentFlags;
 extern bool gStableInterval;
 extern int gStableTargetFps;   // NiohStutterFix: alvo do limitador (0 = fps solto)
+extern LONG64 gExternalTargetTicks;   // v1.6b: intervalo fixo da trava de fora (RTSS), 0 = nenhum
 extern void* volatile gActionModule;
 extern int gSpeedMode;
 extern double gRefMul;

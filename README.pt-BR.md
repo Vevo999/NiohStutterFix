@@ -8,6 +8,15 @@ Um mod para **Nioh: Complete Edition** (Steam, Windows) que reduz os engasgos ao
 
 Os arquivos ficam ao lado do jogo e só o alteram na memória: nenhum arquivo do jogo é modificado.
 
+## Download (v1.7)
+
+| Seu monitor | Arquivo |
+|---|---|
+| Ultrawide (21:9, 32:9 e outros mais largos que 16:9) | **[Baixar a versão ultrawide](https://github.com/Vevo999/NiohStutterFix/releases/download/v1.7/NiohStutterFix_v1.7_ultrawide.zip)** |
+| 16:9 (1920x1080, 2560x1440, 3840x2160) | **[Baixar a versão 16:9](https://github.com/Vevo999/NiohStutterFix/releases/download/v1.7/NiohStutterFix_v1.7_16-9.zip)** |
+
+Depois siga a [instalação](#instalação). O que mudou: [notas da versão](https://github.com/Vevo999/NiohStutterFix/releases/tag/v1.7).
+
 ## O que ele faz
 
 - **Menos engasgos nas trocas de área.** Texturas e geometria que o jogo já carregou são reaproveitadas, em vez de enviadas de novo para a placa de vídeo, e a memória necessária é preparada antes.
@@ -32,7 +41,7 @@ Picos maiores ainda são esperados nas telas de carregamento, na primeira visita
 ## Instalação
 
 1. Feche o jogo.
-2. Na página **Releases**, baixe o pacote do seu monitor e extraia: **ultrawide** (21:9, 32:9 e outros mais largos que 16:9) ou **16-9**. Eles só diferem na opção `[Ultrawide] Enable`.
+2. Baixe o pacote do seu monitor e extraia: [**ultrawide**](https://github.com/Vevo999/NiohStutterFix/releases/download/v1.7/NiohStutterFix_v1.7_ultrawide.zip) (21:9, 32:9 e outros mais largos que 16:9) ou [**16-9**](https://github.com/Vevo999/NiohStutterFix/releases/download/v1.7/NiohStutterFix_v1.7_16-9.zip). Eles só diferem na opção `[Ultrawide] Enable`.
 3. Se a pasta do jogo já tiver um `dinput8.dll`, um `dxgi.dll` (ReShade) ou um `NiohStutterFix.ini`, faça uma cópia de segurança.
 4. Copie **tudo** o que está no pacote para a pasta do jogo, ao lado do `nioh.exe` (`dinput8.dll`, `dxgi.dll`, `Luma-Nioh.addon`, os arquivos ini e txt e as pastas `Luma` e `Licenses`). Por exemplo: `C:\Program Files (x86)\Steam\steamapps\common\Nioh`.
 5. Abra o jogo pela Steam. Nas configurações do jogo, deixe o modo de **60 fps**. O mod cuida do resto.

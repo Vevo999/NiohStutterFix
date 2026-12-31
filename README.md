@@ -8,6 +8,15 @@ A mod for **Nioh: Complete Edition** (Steam, Windows) that reduces stutter when 
 
 The files go next to the game and change it in memory only: no game file is modified.
 
+## Download (v1.7)
+
+| Your monitor | File |
+|---|---|
+| Ultrawide (21:9, 32:9 and others wider than 16:9) | **[Download the ultrawide version](https://github.com/Vevo999/NiohStutterFix/releases/download/v1.7/NiohStutterFix_v1.7_ultrawide.zip)** |
+| 16:9 (1920x1080, 2560x1440, 3840x2160) | **[Download the 16:9 version](https://github.com/Vevo999/NiohStutterFix/releases/download/v1.7/NiohStutterFix_v1.7_16-9.zip)** |
+
+Then follow the [installation steps](#installation). What changed: [release notes](https://github.com/Vevo999/NiohStutterFix/releases/tag/v1.7).
+
 ## What it does
 
 - **Less traversal stutter.** Textures and geometry the game has already loaded are reused instead of being sent to the graphics card again, and the memory they need is prepared in advance.
@@ -32,7 +41,7 @@ Larger spikes are still expected during loading screens, on the first visit to a
 ## Installation
 
 1. Close the game.
-2. On the **Releases** page, download the package for your monitor and extract it: **ultrawide** (21:9, 32:9 and others wider than 16:9) or **16-9**. They differ only in the `[Ultrawide] Enable` setting.
+2. Download the package for your monitor and extract it: [**ultrawide**](https://github.com/Vevo999/NiohStutterFix/releases/download/v1.7/NiohStutterFix_v1.7_ultrawide.zip) (21:9, 32:9 and others wider than 16:9) or [**16-9**](https://github.com/Vevo999/NiohStutterFix/releases/download/v1.7/NiohStutterFix_v1.7_16-9.zip). They differ only in the `[Ultrawide] Enable` setting.
 3. If the game folder already has a `dinput8.dll`, a `dxgi.dll` (ReShade) or a `NiohStutterFix.ini`, make a backup.
 4. Copy **everything** in the package into the game folder, next to `nioh.exe` (`dinput8.dll`, `dxgi.dll`, `Luma-Nioh.addon`, the ini and txt files and the `Luma` and `Licenses` folders). For example: `C:\Program Files (x86)\Steam\steamapps\common\Nioh`.
 5. Start the game from Steam. In the game's settings, keep the **60 fps** mode. The mod takes care of the rest.
@@ -143,7 +152,7 @@ Set `Log=1`, play until the problem happens, close the game and open an issue wi
 ### Instalação
 
 1. Feche o jogo.
-2. Na página [Releases](https://github.com/Vevo999/NiohStutterFix/releases/latest), baixe o pacote do seu monitor e extraia: **ultrawide** (21:9, 32:9 e outros mais largos que 16:9) ou **16-9**. Eles só diferem na opção `[Ultrawide] Enable`.
+2. Baixe o pacote do seu monitor e extraia: [**ultrawide**](https://github.com/Vevo999/NiohStutterFix/releases/download/v1.7/NiohStutterFix_v1.7_ultrawide.zip) (21:9, 32:9 e outros mais largos que 16:9) ou [**16-9**](https://github.com/Vevo999/NiohStutterFix/releases/download/v1.7/NiohStutterFix_v1.7_16-9.zip). Eles só diferem na opção `[Ultrawide] Enable`.
 3. Se a pasta do jogo já tiver um `dinput8.dll`, um `dxgi.dll` (ReShade) ou um `NiohStutterFix.ini`, faça uma cópia de segurança.
 4. Copie **tudo** o que está no pacote para a pasta do jogo, ao lado do `nioh.exe` (`dinput8.dll`, `dxgi.dll`, `Luma-Nioh.addon`, os arquivos ini e txt e as pastas `Luma` e `Licenses`). Por exemplo: `C:\Program Files (x86)\Steam\steamapps\common\Nioh`.
 5. Abra o jogo pela Steam. Nas configurações do jogo, deixe o modo de **60 fps**. O mod cuida do resto.

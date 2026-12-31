@@ -4522,6 +4522,9 @@ static HRESULT WINAPI h_D3D11CreateDevice(IDXGIAdapter* ad, D3D_DRIVER_TYPE dt, 
 // ---------------------------------------------------------------------------------------
 // Install
 // ---------------------------------------------------------------------------------------
+#include "luma.hpp"
+#include "ultrawide.hpp"
+#include "borderless.hpp"
 // Carrega plugins de outros mods (mesmo esquema do Ultimate ASI Loader e do Cursor Hider):
 // *.asi na pasta do jogo, em scripts\ e em plugins\, e *.dll em DLLMods\. Roda na 1a chamada do
 // CRT do jogo a GetSystemTimeAsFileTime, antes do WinMain, como o ASI Loader faz.
@@ -4530,6 +4533,7 @@ static void LoadFolder(const std::wstring& dir, const wchar_t* pattern) {
     if (fh == INVALID_HANDLE_VALUE) return;
     do {
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        if (ultrawide::Replaces(fd.cFileName)) { Log("Plugins: %ls nao carregado (o suporte a ultrawide do mod faz o mesmo)", fd.cFileName); continue; }
         std::wstring p = dir + L"\\" + fd.cFileName;
         HMODULE m = LoadLibraryW(p.c_str());
         Log("Plugins: %ls %s", p.c_str(), m ? "carregado" : "FALHOU");
@@ -4547,14 +4551,15 @@ static void LoadPlugins() {
 }
 static void (WINAPI* o_GetSystemTimeAsFileTime)(LPFILETIME) = nullptr;
 static void WINAPI h_GetSystemTimeAsFileTime(LPFILETIME ft) {
-    LoadPlugins();
+    ultrawide::Apply();   // codigo ja decifrado e WinMain ainda nao rodou
+    if (g_cfg.loadPlugins) LoadPlugins();
     o_GetSystemTimeAsFileTime(ft);
 }static void InstallIatHooks() {
     HMODULE exe = GetModuleHandleW(nullptr);
     struct H { const char* dll; const char* fn; void* hook; void** orig; bool on; };
     H hooks[] = {
         { "KERNEL32.dll", "Sleep",                 (void*)&h_Sleep,                 (void**)&o_Sleep,                 true },
-        { "KERNEL32.dll", "GetSystemTimeAsFileTime", (void*)&h_GetSystemTimeAsFileTime, (void**)&o_GetSystemTimeAsFileTime, g_cfg.loadPlugins != 0 },
+        { "KERNEL32.dll", "GetSystemTimeAsFileTime", (void*)&h_GetSystemTimeAsFileTime, (void**)&o_GetSystemTimeAsFileTime, g_cfg.loadPlugins != 0 || ultrawide::g_on },
         { "KERNEL32.dll", "SetThreadAffinityMask", (void*)&h_SetThreadAffinityMask, (void**)&o_SetThreadAffinityMask, true },
         { "KERNEL32.dll", "SetThreadPriority",     (void*)&h_SetThreadPriority,     (void**)&o_SetThreadPriority,     true },
         { "KERNEL32.dll", "CreateFileW",           (void*)&h_CreateFileW,           (void**)&o_CreateFileW,           true },
@@ -4611,7 +4616,7 @@ static void Init() {    QueryPerformanceFrequency(&g_qpf);
         if (g_log) setvbuf(g_log, nullptr, _IOFBF, 64 * 1024);
     }
     if (g_log) if (HANDLE h = CreateThread(nullptr, 0, [](LPVOID) -> DWORD { for (;;) { Sleep(2000); LogFlush(); } }, nullptr, 0, nullptr)) CloseHandle(h);   // se o PC travar, o log mostra ate onde foi
-    Log("NiohStutterFix v1.6 carregado. Pasta: %ls", g_gameDir);
+    Log("NiohStutterFix v1.7 carregado. Pasta: %ls", g_gameDir);
     SYSTEM_INFO si; GetSystemInfo(&si);
     DWORD_PTR pm = 0, sm = 0; GetProcessAffinityMask(GetCurrentProcess(), &pm, &sm);
     MEMORYSTATUSEX ms{ sizeof(ms) }; GlobalMemoryStatusEx(&ms);
@@ -4641,6 +4646,9 @@ static void Init() {    QueryPerformanceFrequency(&g_qpf);
         for (auto& r : recs) g_shSeen.insert(Fnv1a(r.code.data(), r.code.size()) ^ r.type);
         Log("ShaderCache: %zu shaders conhecidos", g_shSeen.size());
     }
+    luma::Start();
+    ultrawide::Start();
+    borderless::Start();
     QuarantineD3DMods();
     InstallIatHooks();
     AddVectoredExceptionHandler(1, CrashLogger);
